@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "svn-workflow",
+  "version": "0.17.0",
+  "description": "SVN workflow plugin for Codex desktop: sidebar file tree app, changelists, commit and update with explicit confirmation.",
+  "author": {
+    "name": "Local"
+  },
+  "license": "MIT",
+  "keywords": ["svn", "version-control", "codex", "workflow"],
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "onboardingSkill": "./skills/svn-workflow/SKILL.md",
+      "interface": {
+        "displayName": "SVN Workflow",
+        "shortDescription": "SVN file tree in the sidebar, plus changelists, commit and update.",
+        "longDescription": "A Codex desktop plugin that wraps the local svn CLI. It registers an MCP App file tree as both a global sidebar app and a conversation side panel, with status filters, search and path copy. Read-only commands run freely; writes such as changelist, add, commit and update are blocked by a hook until the user explicitly confirms the exact command.",
+        "developerName": "Local",
+        "category": "Developer Tools",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": [
+          "用 SVN Workflow 打开侧边栏的文件树面板。",
+          "用 SVN Workflow 查看当前工作副本状态并给出提交计划。",
+          "用 SVN Workflow 把修改加入变更列表并提交。"
+        ],
+        "brandColor": "#10A37F"
+      }
+    }
+  }
+}

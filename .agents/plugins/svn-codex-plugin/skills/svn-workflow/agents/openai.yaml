@@ -1,0 +1,7 @@
+interface:
+  display_name: "SVN Workflow"
+  short_description: "Manage SVN working copies with confirmed writes"
+  default_prompt: "用 SVN Workflow 查看当前工作副本状态并给出提交计划"
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,21 @@
+.syn-comment{color:#63758a;font-style:italic}
+.syn-string{color:#a31545}
+.syn-number{color:#096b58}
+.syn-keyword{color:#7836a5;font-weight:600}
+.syn-type{color:#086985}
+.syn-function{color:#805500}
+.syn-tag{color:#9e2854}
+.syn-attribute{color:#795e26}
+.syn-operator{color:#44566c}
+.syn-error{text-decoration:underline wavy #d32f2f}
+@media(prefers-color-scheme:dark){
+  .syn-comment{color:#92a3b8}
+  .syn-string{color:#f3a8bd}
+  .syn-number{color:#85d5b9}
+  .syn-keyword{color:#d2a8ff}
+  .syn-type{color:#79c9e4}
+  .syn-function{color:#e8c27e}
+  .syn-tag{color:#ffa5c4}
+  .syn-attribute{color:#e5c28a}
+  .syn-operator{color:#b9c8da}
+}

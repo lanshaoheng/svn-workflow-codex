@@ -1,0 +1,1323 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SVN 变更文件</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2310a37f'/%3E%3Ctext x='16' y='21' font-family='Arial' font-size='10' font-weight='700' fill='white' text-anchor='middle'%3ESVN%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --panel: #f7f8fa;
+    --panel-2: #ffffff;
+    --border: #e5e7eb;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --accent: #10a37f;
+    --accent-ink: #ffffff;
+    --accent-soft: rgba(16, 163, 127, .12);
+    --modified: #b45309;
+    --added: #15803d;
+    --deleted: #b91c1c;
+    --conflicted: #b91c1c;
+    --unversioned: #6d28d9;
+    --hover: #eef2f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111827;
+      --panel: #1f2937;
+      --panel-2: #18212f;
+      --border: #374151;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #34d399;
+      --accent-ink: #06281e;
+      --accent-soft: rgba(52, 211, 153, .14);
+      --modified: #fbbf24;
+      --added: #4ade80;
+      --deleted: #f87171;
+      --conflicted: #f87171;
+      --unversioned: #c4b5fd;
+      --hover: #263244;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13px; line-height: 1.45; overflow: hidden; }
+  button, input { font: inherit; color: inherit; }
+  #app { display: flex; flex-direction: column; height: 100vh; padding: 12px 12px 8px; gap: 8px; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
+  .title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-weight: 700; font-size: 10px; letter-spacing: .04em; flex: none; }
+  h1 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; }
+  .sub { margin: 1px 0 0; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 230px; }
+  .actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .btn { border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: 7px; padding: 4px 8px; cursor: pointer; font-size: 12px; white-space: nowrap; transition: background .15s ease, border-color .15s ease, opacity .15s ease; }
+  .btn:hover:not(:disabled) { background: var(--hover); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.05); background: var(--accent); }
+  .btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .workspace-bar { display: flex; gap: 6px; flex: none; }
+  .path-input { flex: 1; min-width: 0; border: 1px solid var(--border); background: var(--panel); border-radius: 7px; padding: 5px 8px; outline: none; font-size: 12px; color: var(--text); }
+  .path-input:focus { border-color: var(--accent); background: var(--panel-2); }
+  .path-input::placeholder { color: var(--muted); }
+  .summary { display: flex; flex-wrap: wrap; gap: 6px; flex: none; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 3px 8px; font-size: 11px; color: var(--muted); cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+  .chip:hover { background: var(--hover); }
+  .chip b { color: var(--text); font-weight: 600; }
+  .chip.zero { opacity: .55; }
+  .chip.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .chip.active b { color: var(--accent); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.modified { background: var(--modified); }
+  .dot.added { background: var(--added); }
+  .dot.deleted { background: var(--deleted); }
+  .dot.missing { background: var(--deleted); }
+  .dot.replaced { background: var(--modified); }
+  .dot.incomplete { background: var(--conflicted); }
+  .dot.conflicted { background: var(--conflicted); }
+  .dot.unversioned { background: var(--unversioned); }
+  .toolbar { display: flex; align-items: center; gap: 6px; flex: none; }
+  .list-filter { display: flex; align-items: center; gap: 8px; color: var(--muted); flex: none; }
+  .list-filter select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; min-width: 0; max-width: 75%; }
+  .writebar { display: flex; flex-wrap: wrap; gap: 6px; flex: none; }
+  dialog { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 12px; width: min(460px, 94vw); padding: 16px; }
+  dialog::backdrop { background: #0006; }
+  dialog textarea { width: 100%; min-height: 70px; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+  dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; background: var(--panel); padding: 8px; }
+  #diff-dialog { width: min(1100px, 96vw); height: min(760px, 88vh); max-width: 96vw; max-height: 88vh; padding: 12px; }
+  #diff-dialog[open] { display: flex; flex-direction: column; gap: 8px; }
+  .diff-header { display: flex; align-items: center; gap: 8px; }
+  .diff-header h1 { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .diff-scroll { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: 7px; }
+  .diff-grid { display: grid; grid-template-columns: minmax(250px, 1fr) minmax(250px, 1fr); min-width: 500px; }
+  .diff-heading { position: sticky; top: 0; z-index: 1; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .diff-heading > div { padding: 6px 10px; font-weight: 600; }
+  .diff-cell { display: flex; min-width: 0; border-right: 1px solid var(--border); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .diff-num { width: 42px; flex: none; text-align: right; padding-right: 8px; color: var(--muted); user-select: none; }
+  .diff-code { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; flex: 1; min-width: 0; padding-right: 8px; }
+  .file-menu { position: fixed; z-index: 1000; min-width: 190px; max-width: min(300px, 95vw);
+    max-height: 90vh; overflow: auto; padding: 5px; border: 1px solid var(--border);
+    border-radius: 9px; background: var(--panel-2); box-shadow: 0 5px 20px #0003; }
+  .file-menu button { display: block; width: 100%; text-align: left; color: var(--text);
+    background: transparent; border: 0; border-radius: 5px; padding: 7px 10px; font: inherit; cursor: pointer; }
+  .file-menu button:hover, .file-menu button:focus { background: var(--hover); outline: none; }
+  .file-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 5px; }
+  .diff-old { background: rgba(220, 38, 38, .13); }
+  .diff-new { background: rgba(22, 163, 74, .14); }
+  #folder-dialog { width: min(560px, 96vw); max-width: 96vw; }
+  #folder-dialog[open] { display: flex; flex-direction: column; gap: 8px; }
+  .folder-nav { display: flex; gap: 6px; align-items: center; }
+  .folder-list { overflow: auto; min-height: 120px; max-height: 45vh; border: 1px solid var(--border); border-radius: 7px; }
+  .folder-entry { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border); background: var(--panel-2); padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
+  .folder-entry:hover { background: var(--hover); }
+  .file-row { cursor: pointer; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  .search { flex: 1; min-width: 0; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: 7px; padding: 5px 8px; outline: none; font-size: 12px; }
+  .search:focus { border-color: var(--accent); }
+  .panel { flex: 1; min-height: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); overflow: hidden; display: flex; flex-direction: column; }
+  .tree { flex: 1; min-height: 0; overflow: auto; padding: 4px; }
+  .row { display: flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 6px 0 4px; border-radius: 6px; cursor: default; }
+  .row:hover { background: var(--hover); }
+  .row.dir { cursor: pointer; }
+  .row.selected { background: var(--accent-soft); }
+  .caret { width: 16px; height: 16px; border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0; display: grid; place-items: center; flex: none; font-size: 10px; }
+  .caret-spacer { width: 16px; flex: none; }
+  .icon { width: 15px; flex: none; color: var(--muted); font-size: 11px; text-align: center; }
+  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-row .name { flex: 0 1 auto; max-width: 45%; font-weight: 600; }
+  .file-row .name.modified, .file-row .name.replaced { color: #2563eb; }
+  .file-row .name.added { color: #15803d; }
+  .file-row .name.deleted, .file-row .name.missing { color: #b91c1c; }
+  .file-path { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+  .file-row .caret-spacer, .file-row .icon { display: none; }
+  @media (prefers-color-scheme: dark) {
+    .file-row .name.modified, .file-row .name.replaced { color: #60a5fa; }
+    .file-row .name.added { color: #4ade80; }
+    .file-row .name.deleted, .file-row .name.missing { color: #f87171; }
+  }
+  .row.dir .name { font-weight: 500; }
+  .badge { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 5px; font-size: 10px; font-weight: 700; line-height: 1; flex: none; margin-left: auto; }
+  .badge.modified { color: var(--modified); background: color-mix(in srgb, var(--modified) 14%, transparent); }
+  .badge.added { color: var(--added); background: color-mix(in srgb, var(--added) 14%, transparent); }
+  .badge.deleted { color: var(--deleted); background: color-mix(in srgb, var(--deleted) 14%, transparent); }
+  .badge.conflicted { color: var(--conflicted); background: color-mix(in srgb, var(--conflicted) 16%, transparent); }
+  .badge.unversioned { color: var(--unversioned); background: color-mix(in srgb, var(--unversioned) 14%, transparent); }
+  .badge.missing { color: var(--deleted); background: color-mix(in srgb, var(--deleted) 12%, transparent); }
+  .badge.replaced { color: var(--modified); background: color-mix(in srgb, var(--modified) 14%, transparent); }
+  .changelist { color: var(--muted); font-size: 10px; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; flex: none; max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  input[type="checkbox"] { accent-color: var(--accent); width: 13px; height: 13px; flex: none; margin: 0; }
+  .empty, .error { padding: 24px 14px; text-align: center; color: var(--muted); font-size: 12px; }
+  .error { color: var(--deleted); line-height: 1.6; }
+  .error .btn { margin-top: 8px; }
+  .footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; color: var(--muted); font-size: 11px; padding: 0 2px; }
+  .footer .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+  .footer .right { display: flex; align-items: center; gap: 6px; flex: none; }
+  .hidden { display: none !important; }
+  .loading { opacity: .55; pointer-events: none; }
+  .banner { flex: none; border: 1px dashed var(--border); background: var(--panel); border-radius: 7px; padding: 4px 8px; color: var(--muted); font-size: 11px; text-align: center; }
+  @media (max-width: 320px) {
+    .sub { max-width: 140px; }
+    .btn { padding: 4px 6px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="title-wrap">
+      <div class="logo">SVN</div>
+      <div>
+        <h1>SVN 变更文件</h1>
+        <p id="repo-line" class="sub">正在连接工作副本…</p>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="refresh-btn" class="btn primary" type="button">刷新</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner hidden"></div>
+
+  <div id="workspace-bar" class="workspace-bar hidden">
+    <input id="path-input" class="path-input" type="text" placeholder="工作副本路径，例如 /Users/me/project" autocomplete="off" spellcheck="false">
+    <button id="browse-btn" class="btn" type="button">选择目录</button>
+    <button id="open-btn" class="btn" type="button">打开</button>
+  </div>
+
+  <section id="summary" class="summary"></section>
+  <div class="writebar">
+    <button id="untracked-btn" class="btn" type="button">查看未版本化文件</button>
+    <span id="untracked-hint" class="hidden">勾选文件或目录后添加到 SVN。选择目录仅添加目录本身。</span>
+  </div>
+
+  <div class="toolbar">
+    <input id="search" class="search" type="search" placeholder="搜索文件或路径…" autocomplete="off">
+    <button id="changed-btn" class="btn" type="button" title="只显示有改动的文件">仅改动</button>
+    <button id="collapse-btn" class="btn hidden" type="button">折叠</button>
+  </div>
+  <label id="list-filter-wrap" class="list-filter">
+    变更列表
+    <select id="list-filter" aria-label="按变更列表筛选">
+      <option value="">全部列表</option>
+      <option value="unassigned">未加入列表</option>
+    </select>
+  </label>
+  <div class="writebar">
+    <button class="btn" data-operation="changelist" disabled>创建 / 加入变更列表</button>
+    <button class="btn" data-operation="remove_changelist" disabled>移出列表</button>
+    <button class="btn" data-operation="add" disabled>添加到 SVN</button>
+    <button class="btn primary" data-operation="commit" disabled>提交所选</button>
+  </div>
+  <dialog id="write-dialog">
+    <h1 id="write-title"></h1>
+    <p id="write-scope"></p>
+    <label id="write-label" for="write-value"></label>
+    <textarea id="write-value"></textarea>
+    <pre id="write-preview" class="hidden"></pre>
+    <p id="write-error" class="error hidden"></p>
+    <div class="dialog-actions">
+      <button id="write-cancel" class="btn" type="button">取消</button>
+      <button id="write-next" class="btn primary" type="button">查看操作计划</button>
+    </div>
+  </dialog>
+  <div id="file-menu" class="file-menu hidden" role="menu" aria-label="文件操作"></div>
+  <dialog id="diff-dialog">
+    <div class="diff-header">
+      <h1 id="diff-title">文件差异</h1>
+      <button id="diff-close" class="btn" type="button">关闭</button>
+    </div>
+    <div id="diff-message" class="empty"></div>
+    <div id="diff-scroll" class="diff-scroll hidden">
+      <div class="diff-grid diff-heading"><div>修改前 · SVN 基准</div><div>修改后 · 工作副本</div></div>
+      <div id="diff-rows"></div>
+    </div>
+  </dialog>
+  <dialog id="folder-dialog">
+    <h1>选择工作副本目录</h1>
+    <div class="folder-nav">
+      <input id="folder-path" class="path-input" type="text" aria-label="目录路径">
+      <button id="folder-go" class="btn" type="button">前往</button>
+    </div>
+    <div class="folder-nav">
+      <button id="folder-up" class="btn" type="button">上一级</button>
+      <button id="folder-home" class="btn" type="button">用户目录</button>
+      <label><input id="folder-hidden" type="checkbox"> 显示隐藏目录</label>
+    </div>
+    <div id="folder-message" role="status"></div>
+    <div id="folder-list" class="folder-list"></div>
+    <div class="dialog-actions">
+      <button id="folder-cancel" class="btn" type="button">取消</button>
+      <button id="folder-select" class="btn primary" type="button" disabled>选择此目录</button>
+    </div>
+  </dialog>
+
+  <main class="panel">
+    <div id="tree" class="tree" role="list" aria-label="SVN 变更文件"></div>
+    <div id="empty" class="empty hidden">没有匹配的文件。</div>
+    <div id="error" class="error hidden"></div>
+  </main>
+
+  <footer class="footer">
+    <span id="footer-path" class="path">点击文件查看路径</span>
+    <span class="right">
+      <span id="selection-info">已选 0</span>
+      <button id="copy-btn" class="btn" type="button" disabled>复制路径</button>
+    </span>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const STATUS = {
+    modified: { label: "M", title: "已修改" },
+    added: { label: "A", title: "已新增" },
+    deleted: { label: "D", title: "已删除" },
+    replaced: { label: "R", title: "已替换" },
+    conflicted: { label: "C", title: "冲突" },
+    unversioned: { label: "?", title: "未版本化" },
+    missing: { label: "!", title: "缺失" },
+    ignored: { label: "I", title: "已忽略" },
+    external: { label: "X", title: "外部" },
+    incomplete: { label: "!", title: "不完整" },
+    normal: { label: "", title: "正常" },
+    none: { label: "", title: "" }
+  };
+
+  const FILTERS = [
+    ["modified", "修改"],
+    ["added", "新增"],
+    ["deleted", "已标记删除"],
+    ["missing", "本地缺失"],
+    ["replaced", "替换"],
+    ["incomplete", "不完整"],
+    ["conflicted", "冲突"]
+  ];
+
+  const state = {
+    data: null,
+    path: "",
+    selected: new Set(),
+    collapsed: new Set(),
+    filter: "",
+    statusFilter: "",
+    changedOnly: true,
+    untrackedMode: false,
+    listFilter: null,
+    previousChangedOnly: true,
+    connected: false,
+    loading: false
+  };
+
+  const pending = new Map();
+  let nextId = 1;
+
+  const els = {
+    repoLine: document.getElementById("repo-line"),
+    banner: document.getElementById("banner"),
+    workspaceBar: document.getElementById("workspace-bar"),
+    pathInput: document.getElementById("path-input"),
+    openBtn: document.getElementById("open-btn"),
+    browseBtn: document.getElementById("browse-btn"),
+    summary: document.getElementById("summary"),
+    search: document.getElementById("search"),
+    changedBtn: document.getElementById("changed-btn"),
+    collapseBtn: document.getElementById("collapse-btn"),
+    selectionInfo: document.getElementById("selection-info"),
+    copyBtn: document.getElementById("copy-btn"),
+    untrackedBtn: document.getElementById("untracked-btn"),
+    untrackedHint: document.getElementById("untracked-hint"),
+    listFilter: document.getElementById("list-filter"),
+    listFilterWrap: document.getElementById("list-filter-wrap"),
+    refreshBtn: document.getElementById("refresh-btn"),
+    tree: document.getElementById("tree"),
+    empty: document.getElementById("empty"),
+    error: document.getElementById("error"),
+    footerPath: document.getElementById("footer-path")
+  };
+
+  function post(message) {
+    window.parent.postMessage(message, "*");
+  }
+
+  function rpc(method, params) {
+    return new Promise(function (resolve, reject) {
+      const id = nextId++;
+      const timer = window.setTimeout(function () {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error("请求超时：" + method));
+        }
+      }, params && params.name === "execute_svn_write" ? 310000 :
+        params && params.name === "choose_svn_directory" ? 300000 : 15000);
+      pending.set(id, { resolve: resolve, reject: reject, timer: timer });
+      post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+
+  function notify(method, params) {
+    post({ jsonrpc: "2.0", method: method, params: params });
+  }
+
+  function storageGet(key) {
+    try { return window.localStorage.getItem(key); } catch (error) { return null; }
+  }
+
+  function storageSet(key, value) {
+    try { window.localStorage.setItem(key, value); } catch (error) { /* sandboxed */ }
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.source !== window.parent) return;
+    const message = event.data;
+    if (!message || message.jsonrpc !== "2.0") return;
+
+    if (message.id && pending.has(message.id)) {
+      const item = pending.get(message.id);
+      pending.delete(message.id);
+      window.clearTimeout(item.timer);
+      if (message.error) {
+        item.reject(new Error(message.error.message || "MCP 请求失败"));
+      } else {
+        item.resolve(message.result);
+      }
+      return;
+    }
+
+    if (message.method === "ui/notifications/tool-input") {
+      const args = (message.params || {}).arguments || {};
+      if (args.path) {
+        state.path = String(args.path);
+        els.pathInput.value = state.path;
+        if (state.connected) refresh(state.path);
+      }
+      return;
+    }
+
+    if (message.method === "ui/notifications/tool-result") {
+      const params = message.params || {};
+      const structured = params.structuredContent || (params.result && params.result.structuredContent);
+      if (structured && structured.workspaceError) {
+        if (!state.path) showError(structured.workspaceError);
+      } else if (structured && structured.root && structured.tree && !state.path) {
+        applyData(structured, true);
+      }
+      return;
+    }
+
+    if (message.method === "openai/notifications/navigate") {
+      const url = String((message.params || {}).url || "");
+      const match = url.match(/[?&]path=([^&#]+)/);
+      if (match) {
+        state.path = decodeURIComponent(match[1]);
+        els.pathInput.value = state.path;
+        if (state.connected) refresh(state.path);
+      }
+    }
+  });
+
+  function setLoading(loading) {
+    state.loading = loading;
+    els.tree.classList.toggle("loading", loading);
+    els.refreshBtn.disabled = loading;
+    els.refreshBtn.textContent = loading ? "刷新中…" : "刷新";
+  }
+
+  function showError(message) {
+    els.error.innerHTML = "";
+    const text = document.createElement("div");
+    text.textContent = message;
+    els.error.appendChild(text);
+    if (state.connected) {
+      const hint = document.createElement("div");
+      hint.textContent = "请在上方填写 SVN 工作副本路径后点击“打开”。";
+      hint.style.opacity = ".75";
+      els.error.appendChild(hint);
+    }
+    els.error.classList.remove("hidden");
+    els.empty.classList.add("hidden");
+    els.tree.classList.add("hidden");
+  }
+
+  function clearError() {
+    els.error.classList.add("hidden");
+    els.tree.classList.remove("hidden");
+  }
+
+  function applyData(data, keepFilters) {
+    const rootChanged = !state.data || state.data.root !== data.root;
+    state.data = data;
+    state.path = data.root || "";
+    els.pathInput.value = state.path;
+    if (rootChanged) {
+      state.selected = new Set();
+      state.collapsed = new Set();
+      state.filter = "";
+      state.statusFilter = "";
+      els.search.value = "";
+    }
+    if (!keepFilters) {
+      state.selected = new Set();
+    }
+    clearError();
+    els.banner.classList.add("hidden");
+    els.workspaceBar.classList.remove("hidden");
+    render();
+  }
+
+  function filterNode(node, query, statusFilter, changedOnly) {
+    const isDir = node.type === "dir";
+    if (!isDir) {
+      const haystack = (node.name + " " + node.path).toLowerCase();
+      if (query && !haystack.includes(query)) return null;
+      if (statusFilter && node.status !== statusFilter) return null;
+      if (changedOnly && (!node.status || node.status === "none" || node.status === "normal")) return null;
+      return node;
+    }
+
+    const selfMatch = !query || (node.name + " " + node.path).toLowerCase().includes(query);
+    const children = [];
+    (node.children || []).forEach(function (child) {
+      const kept = filterNode(child, query, statusFilter, changedOnly);
+      if (kept) children.push(kept);
+    });
+
+    if (!children.length) {
+      const ownMatch = (!query || selfMatch) && (!statusFilter || node.status === statusFilter) &&
+        (!changedOnly || (node.status && node.status !== "none" && node.status !== "normal"));
+      if ((query || statusFilter || changedOnly) && !ownMatch) return null;
+    }
+    if (!isDir && !selfMatch) return null;
+    if (isDir && query && !selfMatch && !children.length) return null;
+    return Object.assign({}, node, { children: children });
+  }
+
+  function visibleTree() {
+    const query = state.filter.trim().toLowerCase();
+    const nodes = [];
+    (state.data.tree || []).forEach(function (node) {
+      const kept = filterNode(node, query, state.statusFilter, state.changedOnly);
+      if (kept) nodes.push(kept);
+    });
+    return nodes;
+  }
+
+  function collectDirPaths(nodes, out) {
+    (nodes || []).forEach(function (node) {
+      if (node.type === "dir") {
+        out.push(node.path);
+        collectDirPaths(node.children, out);
+      }
+    });
+    return out;
+  }
+
+  function renderSummary() {
+    const summary = state.data ? state.data.summary : null;
+    els.summary.innerHTML = "";
+    if (!summary) return;
+
+    FILTERS.forEach(function (item) {
+      const key = item[0], label = item[1], value = summary[key] || 0;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip" + (value === 0 ? " zero" : "") + (state.statusFilter === key ? " active" : "");
+      chip.title = state.statusFilter === key ? "取消筛选" : "只看" + label;
+      const dot = document.createElement("span");
+      dot.className = "dot " + key;
+      const text = document.createElement("span");
+      text.textContent = label;
+      const strong = document.createElement("b");
+      strong.textContent = String(value);
+      chip.appendChild(dot);
+      chip.appendChild(text);
+      chip.appendChild(strong);
+      chip.addEventListener("click", function () {
+        state.statusFilter = state.statusFilter === key ? "" : key;
+        renderSummary();
+        renderTree();
+      });
+      els.summary.appendChild(chip);
+    });
+  }
+
+  function renderListFilter() {
+    const select = els.listFilter;
+    select.replaceChildren();
+    function option(value, label) {
+      const item = document.createElement("option");
+      item.value = value;
+      item.textContent = label;
+      select.appendChild(item);
+    }
+    option("", "全部列表");
+    option("unassigned", "未加入列表");
+    const lists = (state.data && state.data.changelists) || [];
+    lists.forEach(function (list) {
+      option("list:" + list.name, list.name + "（" + list.count + "）");
+    });
+    const value = state.listFilter === null ? "" :
+      state.listFilter === "" ? "unassigned" : "list:" + state.listFilter;
+    if (Array.from(select.options).some(function (item) { return item.value === value; })) {
+      select.value = value;
+    } else {
+      state.listFilter = null;
+      select.value = "";
+    }
+    els.listFilterWrap.classList.toggle("hidden", state.untrackedMode);
+  }
+
+  function makeRow(node, depth) {
+    const row = document.createElement("div");
+    row.className = "row" + (node.type === "dir" ? " dir" : "");
+    row.style.paddingLeft = (4 + depth * 14) + "px";
+    row.dataset.path = node.path;
+    row.setAttribute("role", "treeitem");
+
+    if (node.type === "dir") {
+      const collapsed = !state.filter && !state.statusFilter && !state.changedOnly && state.listFilter === null && state.collapsed.has(node.path);
+      const caret = document.createElement("button");
+      caret.className = "caret";
+      caret.type = "button";
+      caret.setAttribute("aria-label", collapsed ? "展开目录" : "折叠目录");
+      caret.textContent = collapsed ? "▸" : "▾";
+      caret.addEventListener("click", function (event) {
+        event.stopPropagation();
+        toggleDir(node.path);
+      });
+      row.appendChild(caret);
+      if (state.untrackedMode && node.status === "unversioned") {
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = state.selected.has(node.path);
+        checkbox.setAttribute("aria-label", "选择目录 " + node.path);
+        checkbox.addEventListener("click", function (event) { event.stopPropagation(); });
+        checkbox.addEventListener("change", function () {
+          if (checkbox.checked) state.selected.add(node.path);
+          else state.selected.delete(node.path);
+          updateSelection();
+        });
+        row.appendChild(checkbox);
+      }
+      row.addEventListener("click", function () { toggleDir(node.path); });
+    } else {
+      const spacer = document.createElement("span");
+      spacer.className = "caret-spacer";
+      row.appendChild(spacer);
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = state.selected.has(node.path);
+      checkbox.setAttribute("aria-label", "选择 " + node.path);
+      checkbox.addEventListener("click", function (event) { event.stopPropagation(); });
+      checkbox.addEventListener("change", function () {
+        if (checkbox.checked) state.selected.add(node.path);
+        else state.selected.delete(node.path);
+        updateSelection();
+      });
+      row.appendChild(checkbox);
+    }
+
+    const icon = document.createElement("span");
+    icon.className = "icon";
+    icon.textContent = node.type === "dir" ? "" : "·";
+    row.appendChild(icon);
+
+    const name = document.createElement("span");
+    name.className = "name";
+    if (node.type === "file") name.classList.add(node.status);
+    name.textContent = node.name;
+    name.title = node.path;
+    row.appendChild(name);
+
+    const status = STATUS[node.status] || STATUS.none;
+    if (status.label) {
+      const badge = document.createElement("span");
+      badge.className = "badge " + node.status;
+      badge.textContent = status.label;
+      badge.title = status.title;
+      row.appendChild(badge);
+    }
+
+    if (node.changelist) {
+      const cl = document.createElement("span");
+      cl.className = "changelist";
+      cl.textContent = node.changelist;
+      cl.title = "变更列表：" + node.changelist;
+      row.appendChild(cl);
+    }
+
+    if (node.type === "file") {
+      if (state.selected.has(node.path)) row.classList.add("selected");
+      row.addEventListener("click", function () {
+        els.footerPath.textContent = node.path + (status.title ? " · " + status.title : "");
+        els.footerPath.title = node.path;
+      });
+    }
+
+    return row;
+  }
+
+  function flattenFiles(nodes, result) {
+    (nodes || []).forEach(function (node) {
+      if (node.type === "dir") {
+        if (state.untrackedMode && node.status === "unversioned") result.push(node);
+        flattenFiles(node.children, result);
+      } else {
+        result.push(node);
+      }
+    });
+    return result;
+  }
+
+  function makeFileRow(node) {
+    const row = makeRow(Object.assign({}, node, { type: "file" }), 0);
+    row.classList.add("file-row");
+    row.setAttribute("role", "listitem");
+    const name = row.querySelector(".name");
+    const path = document.createElement("span");
+    const slash = node.path.lastIndexOf("/");
+    const parent = slash < 0 ? "" : node.path.slice(0, slash);
+    path.className = "file-path";
+    path.textContent = parent;
+    path.title = node.path;
+    name.after(path);
+    row.addEventListener("contextmenu", function (event) {
+      event.preventDefault();
+      showFileMenu(node, event.clientX, event.clientY, row);
+    });
+    if (node.type === "file") {
+      row.tabIndex = 0;
+      row.setAttribute("aria-label", "查看差异 " + node.path);
+      row.addEventListener("click", function () { openDiff(node.path); });
+      row.addEventListener("keydown", function (event) {
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          event.preventDefault();
+          const rect = row.getBoundingClientRect();
+          showFileMenu(node, rect.left + 20, rect.bottom, row);
+          return;
+        }
+        if (event.target === row && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          openDiff(node.path);
+        }
+      });
+    }
+    return row;
+  }
+
+  const diffDialog = document.getElementById("diff-dialog");
+  const diffTitle = document.getElementById("diff-title");
+  const diffMessage = document.getElementById("diff-message");
+  const diffScroll = document.getElementById("diff-scroll");
+  const diffRows = document.getElementById("diff-rows");
+  let diffRequest = 0;
+  document.getElementById("diff-close").addEventListener("click", function () { diffDialog.close(); });
+  diffDialog.addEventListener("close", function () { diffRequest++; });
+
+  function diffCell(text, number, style, highlighted) {
+    const cell = document.createElement("div");
+    cell.className = "diff-cell" + (style ? " " + style : "");
+    const num = document.createElement("span");
+    num.className = "diff-num";
+    num.textContent = number === null ? "" : String(number);
+    const code = document.createElement("span");
+    code.className = "diff-code";
+    if (typeof highlighted === "string" && highlighted) code.innerHTML = highlighted;
+    else code.textContent = text || " ";
+    cell.append(num, code);
+    return cell;
+  }
+
+  async function openDiff(path) {
+    if (!state.connected || !state.data) return;
+    els.footerPath.textContent = "正在打开独立窗口 · " + path;
+    try {
+      const result = await rpc("tools/call", {
+        name: "open_svn_diff_window", arguments: { path: state.data.root, file: path }
+      });
+      if (!result || result.isError) {
+        throw new Error((result && result.content && result.content[0] && result.content[0].text) || "无法打开独立窗口");
+      }
+      els.footerPath.textContent = "已打开独立窗口 · " + path;
+    } catch (error) {
+      els.footerPath.textContent = error.message || "无法打开独立窗口";
+      els.footerPath.title = els.footerPath.textContent;
+    }
+  }
+
+  async function openInlineDiff(path) {
+    if (!state.connected || !state.data) return;
+    const request = ++diffRequest;
+    diffTitle.textContent = path;
+    diffMessage.textContent = "正在读取文件差异…";
+    diffMessage.classList.remove("hidden");
+    diffScroll.classList.add("hidden");
+    diffRows.replaceChildren();
+    if (!diffDialog.open) diffDialog.showModal();
+    try {
+      const result = await rpc("tools/call", {
+        name: "svn_file_diff", arguments: { path: state.data.root, file: path }
+      });
+      if (request !== diffRequest) return;
+      if (!result || result.isError || !result.structuredContent) {
+        throw new Error((result && result.content && result.content[0] && result.content[0].text) || "无法读取差异");
+      }
+      const rows = result.structuredContent.rows || [];
+      if (!rows.length) {
+        diffMessage.textContent = "文件内容为空。";
+        return;
+      }
+      const fragment = document.createDocumentFragment();
+      rows.forEach(function (item) {
+        const row = document.createElement("div");
+        row.className = "diff-grid";
+        const oldStyle = item.kind !== "equal" && item.leftNumber !== null ? "diff-old" : "";
+        const newStyle = item.kind !== "equal" && item.rightNumber !== null ? "diff-new" : "";
+        row.append(diffCell(item.left, item.leftNumber, oldStyle, item.leftHtml),
+          diffCell(item.right, item.rightNumber, newStyle, item.rightHtml));
+        fragment.appendChild(row);
+      });
+      diffRows.appendChild(fragment);
+      diffMessage.classList.add("hidden");
+      diffScroll.classList.remove("hidden");
+      diffScroll.scrollTop = 0;
+    } catch (error) {
+      if (request === diffRequest) diffMessage.textContent = error.message || "无法读取差异";
+    }
+  }
+
+  function appendNodes(container, nodes, depth) {
+    (nodes || []).forEach(function (node) {
+      container.appendChild(makeRow(node, depth));
+      if (node.type === "dir" && (!state.collapsed.has(node.path) || state.filter || state.statusFilter || state.changedOnly || state.listFilter !== null)) {
+        appendNodes(container, node.children || [], depth + 1);
+      }
+    });
+  }
+
+  function toggleDir(path) {
+    if (state.collapsed.has(path)) state.collapsed.delete(path);
+    else state.collapsed.add(path);
+    renderTree();
+    updateCollapseButton();
+  }
+
+  function updateCollapseButton() {
+    if (!state.data) return;
+    const dirs = collectDirPaths(visibleTree(), []);
+    const allCollapsed = dirs.length > 0 && dirs.every(function (p) { return state.collapsed.has(p); });
+    els.collapseBtn.textContent = allCollapsed ? "展开" : "折叠";
+    els.collapseBtn.title = allCollapsed ? "展开全部目录" : "折叠全部目录";
+  }
+
+  function renderTree() {
+    if (!state.data) return;
+    const nodes = visibleTree();
+
+    els.tree.innerHTML = "";
+    if (!nodes.length) {
+      els.empty.textContent = state.statusFilter || state.changedOnly || state.filter ? "没有匹配的文件。" : "工作副本为空。";
+      els.empty.classList.remove("hidden");
+      els.tree.classList.add("hidden");
+      updateCollapseButton();
+      return;
+    }
+    els.empty.classList.add("hidden");
+    els.tree.classList.remove("hidden");
+    const files = flattenFiles(nodes, []);
+    files.sort(function (a, b) { return a.path.localeCompare(b.path); });
+    files.forEach(function (node) { els.tree.appendChild(makeFileRow(node)); });
+    if (!files.length) {
+      els.empty.textContent = "没有匹配的文件。";
+      els.empty.classList.remove("hidden");
+    }
+    updateCollapseButton();
+  }
+
+  function updateSelection() {
+    const count = state.selected.size;
+    els.selectionInfo.textContent = "已选 " + count;
+    els.copyBtn.disabled = count === 0;
+    document.querySelectorAll("[data-operation]").forEach(function (button) {
+      const appropriate = state.untrackedMode ? button.dataset.operation === "add" : button.dataset.operation !== "add";
+      button.classList.toggle("hidden", !appropriate);
+      button.disabled = !count || !state.connected || state.loading || !appropriate;
+    });
+    Array.prototype.forEach.call(els.tree.querySelectorAll(".row"), function (row) {
+      if (row.dataset.path) row.classList.toggle("selected", state.selected.has(row.dataset.path));
+    });
+  }
+
+  function render() {
+    const data = state.data;
+    if (!data) return;
+    els.repoLine.textContent = data.root + " · r" + (data.revision || "?");
+    els.repoLine.title = (data.url ? data.url + " · " : "") + data.root;
+    els.changedBtn.classList.toggle("active", state.changedOnly);
+    els.untrackedBtn.textContent = state.untrackedMode ? "返回版本文件" :
+      "查看未版本化文件（" + (data.summary.unversioned || 0) + "）";
+    els.untrackedHint.classList.toggle("hidden", !state.untrackedMode);
+    els.summary.classList.toggle("hidden", state.untrackedMode);
+    els.changedBtn.classList.toggle("hidden", state.untrackedMode);
+    renderSummary();
+    renderListFilter();
+    renderTree();
+    updateSelection();
+    const parts = [];
+    if (data.truncated) parts.push("未版本化目录较大，部分内容未展开");
+    if (state.connected) parts.push("已连接");
+    els.banner.classList.add("hidden");
+    els.repoLine.title = parts.join(" · ") ? els.repoLine.title + " · " + parts.join(" · ") : els.repoLine.title;
+  }
+
+  function demoData() {
+    return {
+      root: "/workspace/demo",
+      url: "https://svn.example.com/repos/demo/trunk",
+      revision: "1842",
+      truncated: false,
+      summary: { modified: 2, added: 1, deleted: 0, conflicted: 1, unversioned: 1, total: 5 },
+      tree: [
+        {
+          name: "src", path: "src", type: "dir", status: "modified", children: [
+            { name: "main.py", path: "src/main.py", type: "file", status: "modified" },
+            { name: "config.py", path: "src/config.py", type: "file", status: "conflicted" }
+          ]
+        },
+        {
+          name: "tests", path: "tests", type: "dir", status: "added", children: [
+            { name: "test_main.py", path: "tests/test_main.py", type: "file", status: "added" }
+          ]
+        },
+        { name: "README.md", path: "README.md", type: "file", status: "unversioned" },
+        { name: "CHANGELOG.md", path: "CHANGELOG.md", type: "file", status: "none" }
+      ]
+    };
+  }
+
+  function renderDemo(note) {
+    state.connected = false;
+    state.data = demoData();
+    state.path = "";
+    els.banner.textContent = note;
+    els.banner.classList.remove("hidden");
+    els.workspaceBar.classList.add("hidden");
+    els.repoLine.textContent = state.data.root + " · r" + state.data.revision;
+    els.repoLine.title = note;
+    els.footerPath.textContent = "示例数据，仅用于预览";
+    els.refreshBtn.disabled = true;
+    els.changedBtn.disabled = true;
+    els.collapseBtn.disabled = true;
+    renderSummary();
+    renderTree();
+    updateSelection();
+  }
+
+  async function refresh(targetPath) {
+    if (!state.connected) return;
+    const path = targetPath || state.path || (state.data && state.data.root) || "";
+    const args = { untracked: state.untrackedMode, include_normal: !state.changedOnly && !state.untrackedMode };
+    if (path) args.path = path;
+    if (!state.untrackedMode && state.listFilter !== null) args.list_filter = state.listFilter;
+    setLoading(true);
+    clearError();
+    try {
+      const result = await rpc("tools/call", { name: "svn_tree", arguments: args });
+      if (result && result.isError) {
+        const message = (result.content && result.content[0] && result.content[0].text) || "SVN 扫描失败";
+        throw new Error(message);
+      }
+      const data = result && result.structuredContent;
+      if (!data || !data.tree) throw new Error("SVN 服务没有返回结构化数据");
+      applyData(data, true);
+      storageSet("svn-tree-path", data.root || "");
+    } catch (error) {
+      showError(error.message || "SVN 扫描失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function connect() {
+    let forcePreview = false;
+    try {
+      forcePreview = new URLSearchParams(window.location.search).get("preview") === "1";
+    } catch (error) { /* ignore */ }
+    if (forcePreview || window.self === window.top) {
+      renderDemo("预览模式：未连接到 Codex 宿主，显示示例数据");
+      return;
+    }
+    try {
+      const init = await rpc("ui/initialize", {
+        appCapabilities: {},
+        appInfo: { name: "SVN File Tree", version: "0.3.0" },
+        protocolVersion: "2026-01-26"
+      });
+      notify("ui/notifications/initialized", {});
+      state.connected = true;
+      els.workspaceBar.classList.remove("hidden");
+      // Prefer the path supplied by the conversation. Let the server resolve
+      // its workspace context when no path was supplied.
+      await refresh(state.path || undefined);
+      if (!init) return;
+    } catch (error) {
+      renderDemo("未连接到宿主，显示示例数据");
+    }
+  }
+
+  function openPath() {
+    if (!state.connected) return;
+    const value = els.pathInput.value.trim();
+    if (!value) {
+      els.pathInput.focus();
+      return;
+    }
+    state.path = value;
+    refresh(value);
+  }
+
+  els.refreshBtn.addEventListener("click", function () {
+    refresh();
+  });
+
+  els.openBtn.addEventListener("click", openPath);
+
+  els.listFilter.addEventListener("change", function () {
+    if (state.loading) return;
+    const value = els.listFilter.value;
+    if (state.listFilter === null && value) state.previousChangedOnly = state.changedOnly;
+    state.listFilter = value === "" ? null : value === "unassigned" ? "" : value.slice(5);
+    state.changedOnly = state.listFilter === null ? state.previousChangedOnly : false;
+    state.selected.clear();
+    state.collapsed.clear();
+    refresh();
+  });
+
+  els.untrackedBtn.addEventListener("click", function () {
+    if (!state.connected || !state.data || state.loading) return;
+    state.untrackedMode = !state.untrackedMode;
+    state.listFilter = null;
+    state.selected.clear();
+    state.collapsed.clear();
+    state.statusFilter = "";
+    state.filter = "";
+    els.search.value = "";
+    state.changedOnly = !state.untrackedMode;
+    refresh(state.data.root);
+  });
+
+  const writeDialog = document.getElementById("write-dialog");
+  const writeTitle = document.getElementById("write-title");
+  const writeScope = document.getElementById("write-scope");
+  const writeLabel = document.getElementById("write-label");
+  const writeValue = document.getElementById("write-value");
+  const writePreview = document.getElementById("write-preview");
+  const writeError = document.getElementById("write-error");
+  const writeNext = document.getElementById("write-next");
+  const writeCancel = document.getElementById("write-cancel");
+  let writeOperation = "";
+  let writeFiles = [];
+  let writeRoot = "";
+  let writeToken = "";
+  let writeBusy = false;
+  const writeLabels = {
+    changelist: "创建或加入变更列表", remove_changelist: "移出变更列表",
+    add: "添加到 SVN", commit: "提交所选文件"
+  };
+
+  function startWrite(operation) {
+      if (!state.data || !state.selected.size || !state.connected) return;
+      writeOperation = operation;
+      writeFiles = Array.from(state.selected).sort();
+      writeRoot = state.data.root;
+      writeToken = "";
+      writeTitle.textContent = writeLabels[writeOperation];
+      writeScope.textContent = "已选择 " + writeFiles.length + " 个文件 · " + writeRoot;
+      const needsValue = writeOperation === "commit" || writeOperation === "changelist";
+      writeLabel.textContent = writeOperation === "commit" ? "提交说明" : "变更列表名称";
+      writeLabel.classList.toggle("hidden", !needsValue);
+      writeValue.classList.toggle("hidden", !needsValue);
+      writeValue.value = "";
+      writePreview.classList.add("hidden");
+      writeError.classList.add("hidden");
+      writeNext.textContent = "查看操作计划";
+      writeNext.disabled = false;
+      writeDialog.showModal();
+      if (needsValue) writeValue.focus();
+  }
+  document.querySelectorAll("[data-operation]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      startWrite(button.dataset.operation);
+    });
+  });
+
+  const fileMenu = document.getElementById("file-menu");
+  let menuOwner = null;
+  function closeFileMenu(restoreFocus) {
+    if (fileMenu.classList.contains("hidden")) return;
+    fileMenu.classList.add("hidden");
+    fileMenu.replaceChildren();
+    if (restoreFocus && menuOwner && menuOwner.isConnected) menuOwner.focus();
+    menuOwner = null;
+  }
+  function showFileMenu(node, x, y, row) {
+    closeFileMenu(false);
+    if (!state.connected || !state.data || state.loading) return;
+    if (!state.selected.has(node.path)) {
+      state.selected.clear();
+      state.selected.add(node.path);
+      updateSelection();
+    }
+    menuOwner = row;
+    function action(label, callback) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.textContent = label;
+      button.addEventListener("click", function () {
+        closeFileMenu(false);
+        callback();
+      });
+      fileMenu.appendChild(button);
+    }
+    function separator() { fileMenu.appendChild(document.createElement("hr")); }
+    async function copyPath(value) {
+      try {
+        await navigator.clipboard.writeText(value);
+        els.footerPath.textContent = "已复制路径";
+      } catch (error) {
+        els.footerPath.textContent = value;
+      }
+    }
+    if (!state.untrackedMode && node.type === "file") {
+      action("查看文件差异", function () { openDiff(node.path); });
+      separator();
+    }
+    action("复制相对路径", function () { copyPath(node.path); });
+    action("复制完整路径", function () {
+      const root = state.data.root;
+      copyPath((root.endsWith("/") ? root.slice(0, -1) : root) + "/" + node.path);
+    });
+    separator();
+    if (state.untrackedMode) {
+      action("添加到 SVN", function () { startWrite("add"); });
+    } else {
+      action("创建 / 加入变更列表", function () { startWrite("changelist"); });
+      if (node.changelist) action("移出变更列表", function () { startWrite("remove_changelist"); });
+      action("提交所选文件", function () { startWrite("commit"); });
+    }
+    fileMenu.classList.remove("hidden");
+    fileMenu.style.left = "0px";
+    fileMenu.style.top = "0px";
+    const bounds = fileMenu.getBoundingClientRect();
+    fileMenu.style.left = Math.max(4, Math.min(x, window.innerWidth - bounds.width - 4)) + "px";
+    fileMenu.style.top = Math.max(4, Math.min(y, window.innerHeight - bounds.height - 4)) + "px";
+    fileMenu.querySelector("button")?.focus();
+  }
+  document.addEventListener("pointerdown", function (event) {
+    if (!fileMenu.contains(event.target)) closeFileMenu(false);
+  });
+  document.addEventListener("keydown", function (event) {
+    if (fileMenu.classList.contains("hidden")) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeFileMenu(true);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const items = Array.from(fileMenu.querySelectorAll("button"));
+      const index = items.indexOf(document.activeElement);
+      items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    }
+  });
+  window.addEventListener("resize", function () { closeFileMenu(false); });
+  document.addEventListener("scroll", function () { closeFileMenu(false); }, true);
+
+  writeCancel.addEventListener("click", function () { if (!writeBusy) writeDialog.close(); });
+  writeDialog.addEventListener("cancel", function (event) {
+    if (writeBusy) event.preventDefault();
+  });
+  writeNext.addEventListener("click", async function () {
+    if (writeBusy) return;
+    writeError.classList.add("hidden");
+    const value = writeValue.value.trim();
+    if (!writeToken && (writeOperation === "commit" || writeOperation === "changelist") && !value) {
+      writeError.textContent = "请先填写" + writeLabel.textContent + "。";
+      writeError.classList.remove("hidden");
+      return;
+    }
+    writeBusy = true;
+    writeNext.disabled = true;
+    writeCancel.disabled = true;
+    try {
+      const call = writeToken
+        ? { name: "execute_svn_write", arguments: { token: writeToken } }
+        : { name: "prepare_svn_write", arguments: {
+            path: writeRoot, operation: writeOperation, files: writeFiles,
+            name: value, message: value
+          }};
+      const result = await rpc("tools/call", call);
+      if (!result || result.isError || !result.structuredContent) {
+        throw new Error((result && result.content && result.content[0] && result.content[0].text) || "操作失败");
+      }
+      if (!writeToken) {
+        const plan = result.structuredContent;
+        writeToken = plan.token;
+        writePreview.textContent = plan.command + "\n\n" + plan.files.join("\n");
+        writePreview.classList.remove("hidden");
+        writeValue.classList.add("hidden");
+        writeLabel.classList.add("hidden");
+        writeNext.textContent = "确认执行";
+      } else {
+        writeDialog.close();
+        state.selected.clear();
+        await refresh(writeRoot);
+        updateSelection();
+        els.footerPath.textContent = result.structuredContent.output || "操作完成";
+      }
+    } catch (error) {
+      writeError.textContent = error.message || "操作失败";
+      writeError.classList.remove("hidden");
+      if (writeToken) {
+        writeToken = "";
+        writeNext.textContent = "关闭后重新生成计划";
+        writeNext.disabled = true;
+      }
+    } finally {
+      writeBusy = false;
+      if (!writeNext.textContent.includes("关闭后")) writeNext.disabled = false;
+      writeCancel.disabled = false;
+    }
+  });
+
+  const folderDialog = document.getElementById("folder-dialog");
+  const folderPath = document.getElementById("folder-path");
+  const folderList = document.getElementById("folder-list");
+  const folderMessage = document.getElementById("folder-message");
+  const folderUp = document.getElementById("folder-up");
+  const folderSelect = document.getElementById("folder-select");
+  const folderHidden = document.getElementById("folder-hidden");
+  let folderData = null;
+  let folderRequest = 0;
+
+  async function loadFolder(path) {
+    const request = ++folderRequest;
+    folderData = null;
+    folderSelect.disabled = true;
+    folderUp.disabled = true;
+    folderList.replaceChildren();
+    folderMessage.textContent = "正在读取目录…";
+    if (path) folderPath.value = path;
+    if (!state.connected) {
+      folderMessage.textContent = "插件尚未连接，请直接输入工作副本路径。";
+      return;
+    }
+    try {
+      const result = await rpc("tools/call", {
+        name: "list_svn_directories", arguments: { path: path || "", show_hidden: folderHidden.checked }
+      });
+      if (request !== folderRequest) return;
+      if (!result || result.isError || !result.structuredContent) {
+        throw new Error((result && result.content && result.content[0] && result.content[0].text) || "无法读取目录");
+      }
+      folderData = result.structuredContent;
+      folderPath.value = folderData.path;
+      folderUp.disabled = !folderData.parent;
+      folderSelect.disabled = false;
+      folderMessage.textContent = folderData.directories.length ? "点击目录进入" : "此处没有子目录";
+      folderData.directories.forEach(function (entry) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "folder-entry";
+        button.textContent = "▸  " + entry.name;
+        button.addEventListener("click", function () { loadFolder(entry.path); });
+        folderList.appendChild(button);
+      });
+    } catch (error) {
+      if (request === folderRequest) folderMessage.textContent = error.message || "无法读取目录";
+    }
+  }
+
+  els.browseBtn.addEventListener("click", function () {
+    folderDialog.showModal();
+    loadFolder(els.pathInput.value.trim());
+  });
+  document.getElementById("folder-go").addEventListener("click", function () { loadFolder(folderPath.value.trim()); });
+  folderPath.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") { event.preventDefault(); loadFolder(folderPath.value.trim()); }
+  });
+  folderUp.addEventListener("click", function () { if (folderData) loadFolder(folderData.parent); });
+  document.getElementById("folder-home").addEventListener("click", function () { loadFolder(""); });
+  folderHidden.addEventListener("change", function () { loadFolder(folderPath.value.trim()); });
+  document.getElementById("folder-cancel").addEventListener("click", function () { folderDialog.close(); });
+  folderDialog.addEventListener("close", function () { folderRequest++; });
+  folderSelect.addEventListener("click", function () {
+    if (!folderData) return;
+    els.pathInput.value = folderData.path;
+    folderDialog.close();
+    openPath();
+  });
+
+  els.pathInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      openPath();
+    }
+  });
+
+  els.search.addEventListener("input", function () {
+    state.filter = els.search.value;
+    renderTree();
+  });
+
+  els.search.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      els.search.value = "";
+      state.filter = "";
+      renderTree();
+    }
+  });
+
+  els.changedBtn.addEventListener("click", function () {
+    if (state.loading) return;
+    state.changedOnly = !state.changedOnly;
+    els.changedBtn.classList.toggle("active", state.changedOnly);
+    refresh();
+  });
+
+  els.collapseBtn.addEventListener("click", function () {
+    if (!state.data) return;
+    const dirs = collectDirPaths(visibleTree(), []);
+    const allCollapsed = dirs.length > 0 && dirs.every(function (p) { return state.collapsed.has(p); });
+    if (allCollapsed) {
+      state.collapsed = new Set();
+    } else {
+      state.collapsed = new Set(dirs);
+    }
+    renderTree();
+    updateCollapseButton();
+  });
+
+  els.copyBtn.addEventListener("click", async function () {
+    const text = Array.from(state.selected).sort().join("\n");
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      const old = els.copyBtn.textContent;
+      els.copyBtn.textContent = "已复制";
+      window.setTimeout(function () { els.copyBtn.textContent = old; }, 1200);
+    } catch (error) {
+      els.footerPath.textContent = text;
+    }
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>
