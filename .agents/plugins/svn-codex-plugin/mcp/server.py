@@ -21,7 +21,7 @@ from urllib.parse import unquote, urlsplit
 from syntax_highlight import highlight_lines
 
 SERVER_NAME = "svn-workflow"
-SERVER_VERSION = "0.18.0"
+SERVER_VERSION = "0.22.0"
 PENDING_PLANS: dict[str, dict[str, Any]] = {}
 UI_URI = "ui://svn/tree.html"
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -134,7 +134,7 @@ def open_external_diff(arguments: dict[str, Any]) -> dict[str, Any]:
     def cell(value: str, number: int | None, css: str) -> str:
         label = "" if number is None else str(number)
         return (f'<div class="cell {css}"><span class="num">{label}</span>'
-                f'<span class="code">{value or " "}</span></div>')
+                f'<span class="code-clip"><span class="code">{value or " "}</span></span></div>')
     rows = []
     previous_change = False
     for row in data["rows"]:
@@ -161,7 +161,11 @@ main{overflow:auto;flex:1;min-height:0}
 .head div{padding:9px 14px}.cell{display:flex;min-width:0;font:13px/1.65 ui-monospace,Menlo,monospace}
 .cell:first-child,.head div:first-child{border-right:1px solid #8886}
 .num{color:#888;text-align:right;width:48px;flex:none;padding-right:10px;user-select:none}
-.code{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;flex:1;tab-size:4;padding-right:8px}
+.code-clip{display:block;overflow:hidden;min-width:0;flex:1}
+.code{display:block;width:max-content;white-space:pre;tab-size:4;padding-right:12px;transform:translateX(var(--shift,0px))}
+#horizontal{overflow-x:auto;overflow-y:hidden;flex:none;height:17px;border-top:1px solid #8885}
+#horizontal[hidden]{display:none}
+#horizontal-size{height:1px}
 .old{background:#dc262624}.new{background:#16a34a24}
 @media(prefers-color-scheme:dark){.old{background:#dc262635}.new{background:#16a34a35}}
 </style><body>"""
@@ -171,7 +175,27 @@ main{overflow:auto;flex:1;min-height:0}
                  '<button id="next">下一处</button><span id="count"></span></nav><main>'
                  '<div class="head"><div>修改前 · SVN 基准</div><div>修改后 · 工作副本</div></div>')
     document += "".join(rows) or "<p>文件内容为空。</p>"
-    document += """</main><script>
+    document += """</main><div id="horizontal" tabindex="0" aria-label="同步横向滚动"><div id="horizontal-size"></div></div><script>
+const horizontal = document.getElementById('horizontal');
+const size = document.getElementById('horizontal-size');
+const clips = Array.from(document.querySelectorAll('.code-clip'));
+function measure(){
+  let extra = 0;
+  clips.forEach(clip => {extra = Math.max(extra, clip.firstElementChild.scrollWidth - clip.clientWidth);});
+  horizontal.hidden = extra <= 0;
+  size.style.width = (horizontal.clientWidth + Math.max(0, extra)) + 'px';
+  syncHorizontal();
+}
+function syncHorizontal(){
+  document.body.style.setProperty('--shift', (-horizontal.scrollLeft) + 'px');
+}
+horizontal.addEventListener('scroll', syncHorizontal);
+document.querySelector('main').addEventListener('wheel', e => {
+  if(e.deltaX && !horizontal.hidden){e.preventDefault(); horizontal.scrollLeft += e.deltaX;}
+}, {passive:false});
+window.addEventListener('resize', measure);
+if(document.fonts) document.fonts.ready.then(measure);
+requestAnimationFrame(measure);
 const changes = Array.from(document.querySelectorAll('.change-start'));
 const count = document.getElementById('count');
 let current = -1;
@@ -477,6 +501,12 @@ def error_payload(message: str) -> dict[str, Any]:
 def read_ui_html() -> str:
     page = UI_FILE.read_text(encoding="utf-8")
     syntax = (PLUGIN_ROOT / "ui" / "syntax.css").read_text(encoding="utf-8")
+    icons = {}
+    for asset in (PLUGIN_ROOT / "ui" / "icons").glob("*.svg"):
+        icons[asset.stem] = asset.read_text(encoding="utf-8")
+    # Escape markup inside the script while preserving the trusted bundled SVGs.
+    icon_json = json.dumps(icons, ensure_ascii=True).replace("<", "\\u003c")
+    page = page.replace("/* FILE_ICON_ASSETS */ {}", icon_json, 1)
     return page.replace("</style>", syntax + "\n</style>", 1)
 
 

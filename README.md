@@ -9,6 +9,7 @@
 - 右键文件打开差异、复制路径、管理变更列表或提交。
 - macOS 浮动差异窗口支持语法高亮、长行换行和变更跳转。
 - 支持选择工作副本、查看未版本化文件及添加到 SVN。
+- 未版本化文件按默认折叠的目录树展示。文件和文件夹使用 vscode-icons 图标。
 - 提交和其他写操作通过面板展示命令与文件范围后确认。
 
 ## 安装
@@ -45,4 +46,15 @@ swiftc .agents/plugins/svn-codex-plugin/ui/diff_window.swift -framework AppKit -
 
 ## 许可
 
-插件声明使用 MIT 许可证。Pygments 的许可证位于其随附的 dist-info 目录。
+插件声明使用 MIT 许可证。Pygments 的许可证位于其随附的 dist-info 目录。文件图标来自 [vscode-icons](https://github.com/vscode-icons/vscode-icons)，许可和来源说明位于 `ui/icons`。
+
+## 更新记录
+
+### 0.22.0
+
+- 使用 vscode-icons 的文件类型和文件夹图标，附带 MIT 许可。
+
+### 0.19.0 至 0.21.0
+
+- 改进差异窗口的语法着色和长行阅读体验。
+- 完善未版本化目录树和文件类型展示。

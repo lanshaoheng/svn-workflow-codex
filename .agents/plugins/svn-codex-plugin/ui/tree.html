@@ -110,7 +110,10 @@
   .diff-heading > div { padding: 6px 10px; font-weight: 600; }
   .diff-cell { display: flex; min-width: 0; border-right: 1px solid var(--border); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .diff-num { width: 42px; flex: none; text-align: right; padding-right: 8px; color: var(--muted); user-select: none; }
-  .diff-code { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; flex: 1; min-width: 0; padding-right: 8px; }
+  .diff-code-clip { flex:1; min-width:0; overflow:hidden; }
+  .diff-code { display:block; width:max-content; white-space:pre; tab-size:4; padding-right:12px; transform:translateX(var(--diff-shift,0px)); }
+  .diff-horizontal { overflow-x:auto; overflow-y:hidden; height:17px; flex:none; }
+  .diff-horizontal > div { height:1px; }
   .file-menu { position: fixed; z-index: 1000; min-width: 190px; max-width: min(300px, 95vw);
     max-height: 90vh; overflow: auto; padding: 5px; border: 1px solid var(--border);
     border-radius: 9px; background: var(--panel-2); box-shadow: 0 5px 20px #0003; }
@@ -139,6 +142,10 @@
   .caret { width: 16px; height: 16px; border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0; display: grid; place-items: center; flex: none; font-size: 10px; }
   .caret-spacer { width: 16px; flex: none; }
   .icon { width: 15px; flex: none; color: var(--muted); font-size: 11px; text-align: center; }
+  .type-icon { display:inline-flex; position:relative; width:19px; height:20px; flex:none;
+    align-items:center; justify-content:center; color:var(--muted); }
+  .type-icon svg { width:19px; height:20px; }
+  .file-row .type-icon { display:inline-flex; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .file-row .name { flex: 0 1 auto; max-width: 45%; font-weight: 600; }
   .file-row .name.modified, .file-row .name.replaced { color: #2563eb; }
@@ -251,6 +258,7 @@
       <div class="diff-grid diff-heading"><div>修改前 · SVN 基准</div><div>修改后 · 工作副本</div></div>
       <div id="diff-rows"></div>
     </div>
+    <div id="diff-horizontal" class="diff-horizontal hidden" tabindex="0" aria-label="同步横向滚动"><div></div></div>
   </dialog>
   <dialog id="folder-dialog">
     <h1>选择工作副本目录</h1>
@@ -324,6 +332,7 @@
     statusFilter: "",
     changedOnly: true,
     untrackedMode: false,
+    initializeUntrackedTree: false,
     listFilter: null,
     previousChangedOnly: true,
     connected: false,
@@ -476,6 +485,10 @@
       state.filter = "";
       state.statusFilter = "";
       els.search.value = "";
+    }
+    if (state.untrackedMode && state.initializeUntrackedTree) {
+      state.collapsed = new Set(collectDirPaths(data.tree || [], []));
+      state.initializeUntrackedTree = false;
     }
     if (!keepFilters) {
       state.selected = new Set();
@@ -655,6 +668,35 @@
   });
   window.addEventListener("resize", function () { closeListPopover(false); });
 
+  const FILE_ICONS = /* FILE_ICON_ASSETS */ {};
+
+  function fileTypeIcon(node, expanded) {
+    const icon = document.createElement("span");
+    icon.className = "type-icon";
+    icon.setAttribute("aria-hidden", "true");
+    let key;
+    if (node.type === "dir") {
+      key = expanded ? "default_folder_opened" : "default_folder";
+    } else {
+      const name = node.name.toLowerCase();
+      const ext = name.includes(".") ? name.split(".").pop() : "";
+      const types = {
+        java:"java", js:"js", jsx:"js", mjs:"js", cjs:"js", ts:"typescript", tsx:"typescript",
+        vue:"vue", py:"python", sql:"sql", xml:"xml", json:"json", jsonc:"json",
+        html:"html", htm:"html", css:"css", scss:"sass", sass:"sass", yml:"yaml", yaml:"yaml",
+        md:"markdown", sh:"shell", bash:"shell", zsh:"shell", swift:"swift", go:"go", rs:"rust",
+        png:"image", jpg:"image", jpeg:"image", gif:"image", webp:"image", svg:"image", pdf:"pdf",
+        c:"c", h:"c", cpp:"cpp", hpp:"cpp", cs:"csharp", rb:"ruby", php:"php",
+        kt:"kotlin", kts:"kotlin", txt:"text", ini:"config", toml:"config", properties:"config"
+      };
+      const special = { "dockerfile":"docker", ".gitignore":"git", "package.json":"npm", "package-lock.json":"npm" };
+      const type = special[name] || types[ext];
+      key = type ? "file_type_" + type : "default_file";
+    }
+    icon.innerHTML = FILE_ICONS[key] || FILE_ICONS.default_file || "";
+    return icon;
+  }
+
   function makeRow(node, depth) {
     const row = document.createElement("div");
     row.className = "row" + (node.type === "dir" ? " dir" : "");
@@ -706,10 +748,7 @@
       row.appendChild(checkbox);
     }
 
-    const icon = document.createElement("span");
-    icon.className = "icon";
-    icon.textContent = node.type === "dir" ? "" : "·";
-    row.appendChild(icon);
+    row.appendChild(fileTypeIcon(node, !state.collapsed.has(node.path) || !!state.filter));
 
     const name = document.createElement("span");
     name.className = "name";
@@ -798,6 +837,27 @@
   const diffTitle = document.getElementById("diff-title");
   const diffMessage = document.getElementById("diff-message");
   const diffScroll = document.getElementById("diff-scroll");
+  const diffHorizontal = document.getElementById("diff-horizontal");
+  function syncDiffHorizontal() {
+    diffRows.style.setProperty("--diff-shift", (-diffHorizontal.scrollLeft) + "px");
+  }
+  function measureDiffHorizontal() {
+    let extra = 0;
+    diffRows.querySelectorAll(".diff-code-clip").forEach(function (clip) {
+      extra = Math.max(extra, clip.firstElementChild.scrollWidth - clip.clientWidth);
+    });
+    diffHorizontal.classList.toggle("hidden", extra <= 0);
+    diffHorizontal.firstElementChild.style.width = (diffHorizontal.clientWidth + Math.max(0, extra)) + "px";
+    syncDiffHorizontal();
+  }
+  diffHorizontal.addEventListener("scroll", syncDiffHorizontal);
+  window.addEventListener("resize", measureDiffHorizontal);
+  diffScroll.addEventListener("wheel", function (event) {
+    if (event.deltaX && !diffHorizontal.classList.contains("hidden")) {
+      event.preventDefault();
+      diffHorizontal.scrollLeft += event.deltaX;
+    }
+  }, { passive: false });
   const diffRows = document.getElementById("diff-rows");
   let diffRequest = 0;
   document.getElementById("diff-close").addEventListener("click", function () { diffDialog.close(); });
@@ -813,7 +873,10 @@
     code.className = "diff-code";
     if (typeof highlighted === "string" && highlighted) code.innerHTML = highlighted;
     else code.textContent = text || " ";
-    cell.append(num, code);
+    const clip = document.createElement("span");
+    clip.className = "diff-code-clip";
+    clip.appendChild(code);
+    cell.append(num, clip);
     return cell;
   }
 
@@ -870,6 +933,8 @@
       diffMessage.classList.add("hidden");
       diffScroll.classList.remove("hidden");
       diffScroll.scrollTop = 0;
+      diffHorizontal.scrollLeft = 0;
+      requestAnimationFrame(measureDiffHorizontal);
     } catch (error) {
       if (request === diffRequest) diffMessage.textContent = error.message || "无法读取差异";
     }
@@ -877,7 +942,14 @@
 
   function appendNodes(container, nodes, depth) {
     (nodes || []).forEach(function (node) {
-      container.appendChild(makeRow(node, depth));
+      const row = makeRow(node, depth);
+      if (state.untrackedMode) {
+        row.addEventListener("contextmenu", function (event) {
+          event.preventDefault();
+          showFileMenu(node, event.clientX, event.clientY, row);
+        });
+      }
+      container.appendChild(row);
       if (node.type === "dir" && (!state.collapsed.has(node.path) || state.filter || state.statusFilter || state.changedOnly || state.listFilter !== null)) {
         appendNodes(container, node.children || [], depth + 1);
       }
@@ -893,6 +965,7 @@
 
   function updateCollapseButton() {
     if (!state.data) return;
+    els.collapseBtn.classList.toggle("hidden", !state.untrackedMode);
     const dirs = collectDirPaths(visibleTree(), []);
     const allCollapsed = dirs.length > 0 && dirs.every(function (p) { return state.collapsed.has(p); });
     els.collapseBtn.textContent = allCollapsed ? "展开" : "折叠";
@@ -913,6 +986,11 @@
     }
     els.empty.classList.add("hidden");
     els.tree.classList.remove("hidden");
+    if (state.untrackedMode) {
+      appendNodes(els.tree, nodes, 0);
+      updateCollapseButton();
+      return;
+    }
     const files = flattenFiles(nodes, []);
     files.sort(function (a, b) { return a.path.localeCompare(b.path); });
     files.forEach(function (node) { els.tree.appendChild(makeFileRow(node)); });
@@ -1085,6 +1163,7 @@
   els.untrackedBtn.addEventListener("click", function () {
     if (!state.connected || !state.data || state.loading) return;
     state.untrackedMode = !state.untrackedMode;
+    state.initializeUntrackedTree = state.untrackedMode;
     state.listFilter = null;
     state.selected.clear();
     state.collapsed.clear();
