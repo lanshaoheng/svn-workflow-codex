@@ -182,6 +182,12 @@
     .sub { max-width: 140px; }
     .btn { padding: 4px 6px; }
   }
+#diff-rows.hide-space [data-whitespace="true"]{display:none}
+  #diff-rows.unified .diff-grid{display:block}
+  #diff-rows.unified .diff-grid[data-kind="equal"] > :first-child{display:none}
+  .diff-code mark{background:#eab30855;color:inherit;border-radius:2px}
+  :root[data-theme="light"] { color-scheme:light; --bg:#fff;--panel:#f7f8fa;--panel-2:#fff;--border:#e5e7eb;--text:#1f2937;--muted:#6b7280;--accent:#10a37f;--accent-ink:#fff;--accent-soft:rgba(16,163,127,.12);--hover:#eef2f7; }
+  :root[data-theme="dark"] { color-scheme:dark; --bg:#111827;--panel:#1f2937;--panel-2:#18212f;--border:#374151;--text:#f3f4f6;--muted:#9ca3af;--accent:#34d399;--accent-ink:#06281e;--accent-soft:rgba(52,211,153,.14);--hover:#263244; }
 </style>
 </head>
 <body>
@@ -195,6 +201,10 @@
       </div>
     </div>
     <div class="actions">
+      <select id="theme" class="btn" aria-label="界面主题"><option value="auto">自动主题</option>
+      <option value="light">浅色</option><option value="dark">深色</option></select>
+      <button id="scan-cancel" class="btn hidden" type="button">取消扫描</button>
+      <button id="update-btn" class="btn" type="button">更新 SVN</button>
       <button id="refresh-btn" class="btn primary" type="button">刷新</button>
     </div>
   </header>
@@ -229,6 +239,12 @@
     </div>
   </div>
   <div id="list-popover" class="list-popover hidden" role="listbox" aria-label="变更列表"></div>
+  <div class="writebar" id="selection-tools">
+    <button class="btn" id="select-visible" type="button">全选当前结果</button>
+    <button class="btn" id="invert-visible" type="button">反选</button>
+    <button class="btn" id="clear-selection" type="button">清空选择</button>
+    <select id="type-filter" class="btn" aria-label="文件类型"><option value="">全部类型</option></select>
+  </div>
   <div class="writebar">
     <button class="btn" data-operation="changelist" disabled>创建 / 加入变更列表</button>
     <button class="btn" data-operation="remove_changelist" disabled>移出列表</button>
@@ -241,23 +257,49 @@
     <label id="write-label" for="write-value"></label>
     <textarea id="write-value"></textarea>
     <pre id="write-preview" class="hidden"></pre>
+    <div id="write-files-preview" class="folder-list hidden"></div>
     <p id="write-error" class="error hidden"></p>
     <div class="dialog-actions">
       <button id="write-cancel" class="btn" type="button">取消</button>
       <button id="write-next" class="btn primary" type="button">查看操作计划</button>
     </div>
   </dialog>
+  <dialog id="history-dialog">
+    <div class="diff-header"><h1 id="history-title">文件历史</h1><button class="btn" id="history-close">关闭</button></div>
+    <p>选择两个版本进行比较</p>
+    <div class="folder-nav"><select id="history-left" class="btn" aria-label="左侧版本"></select>
+    <select id="history-right" class="btn" aria-label="右侧版本"></select>
+    <button id="history-compare" class="btn primary">比较版本</button></div>
+    <div id="history-list" class="folder-list"></div>
+  </dialog>
+  <dialog id="resolve-dialog">
+    <h1>解决冲突</h1><p id="resolve-file"></p>
+    <p>选择保留的内容。解决操作可能覆盖本地文件，请先检查并备份。</p>
+    <div class="folder-nav">
+      <button id="resolve-base" class="btn">基准与本地</button>
+      <button id="resolve-incoming" class="btn">本地与传入</button>
+    </div>
+    <select id="resolve-choice" class="btn">
+      <option value="working">保留当前工作文件（已手动解决）</option>
+      <option value="mine-full">使用本地版本</option>
+      <option value="theirs-full">使用传入版本</option>
+    </select>
+    <div class="dialog-actions"><button id="resolve-cancel" class="btn">取消</button>
+    <button id="resolve-plan" class="btn primary">查看操作计划</button></div>
+  </dialog>
   <div id="file-menu" class="file-menu hidden" role="menu" aria-label="文件操作"></div>
   <dialog id="diff-dialog">
     <div class="diff-header">
       <h1 id="diff-title">文件差异</h1>
+      <button id="diff-space" class="btn" type="button">忽略空白</button>
+      <button id="diff-view" class="btn" type="button">统一视图</button>
       <button id="diff-close" class="btn" type="button">关闭</button>
     </div>
     <div id="diff-message" class="empty"></div>
-    <div id="diff-scroll" class="diff-scroll hidden">
-      <div class="diff-grid diff-heading"><div>修改前 · SVN 基准</div><div>修改后 · 工作副本</div></div>
+    <div class="diff-viewport"><div id="diff-scroll" class="diff-scroll hidden">
+      <div class="diff-grid diff-heading"><div id="diff-left-label">修改前 · SVN 基准</div><div id="diff-right-label">修改后 · 工作副本</div></div>
       <div id="diff-rows"></div>
-    </div>
+    </div><aside id="diff-ruler" class="diff-ruler" hidden aria-label="变更位置"></aside></div>
     <div id="diff-horizontal" class="diff-horizontal hidden" tabindex="0" aria-label="同步横向滚动"><div></div></div>
   </dialog>
   <dialog id="folder-dialog">
@@ -294,6 +336,7 @@
   </footer>
 </div>
 
+<script>/* DIFF_RULER_SCRIPT */</script>
 <script>
 (function () {
   "use strict";
@@ -336,6 +379,7 @@
     listFilter: null,
     previousChangedOnly: true,
     connected: false,
+    typeFilter: "",
     loading: false
   };
 
@@ -396,6 +440,15 @@
   function storageSet(key, value) {
     try { window.localStorage.setItem(key, value); } catch (error) { /* sandboxed */ }
   }
+
+  const theme = document.getElementById("theme");
+  theme.value = storageGet("svn-theme") || "auto";
+  function applyTheme() {
+    document.documentElement.dataset.theme = theme.value;
+    storageSet("svn-theme", theme.value);
+  }
+  theme.onchange = applyTheme;
+  applyTheme();
 
   window.addEventListener("message", function (event) {
     if (event.source !== window.parent) return;
@@ -502,6 +555,7 @@
   function filterNode(node, query, statusFilter, changedOnly) {
     const isDir = node.type === "dir";
     if (!isDir) {
+      if (state.typeFilter && !node.name.toLowerCase().endsWith("." + state.typeFilter)) return null;
       const haystack = (node.name + " " + node.path).toLowerCase();
       if (query && !haystack.includes(query)) return null;
       if (statusFilter && node.status !== statusFilter) return null;
@@ -859,7 +913,18 @@
     }
   }, { passive: false });
   const diffRows = document.getElementById("diff-rows");
+  const diffRuler = createDiffRuler(diffScroll, document.getElementById("diff-ruler"), ".diff-grid[data-kind]", ".diff-heading");
   let diffRequest = 0;
+  document.getElementById("diff-space").onclick = function () {
+    const on = diffRows.classList.toggle("hide-space");
+    this.textContent = on ? "显示空白" : "忽略空白";
+    diffRuler.refresh();
+  };
+  document.getElementById("diff-view").onclick = function () {
+    const unified = diffRows.classList.toggle("unified");
+    this.textContent = unified ? "左右视图" : "统一视图";
+    requestAnimationFrame(() => { measureDiffHorizontal(); diffRuler.refresh(); });
+  };
   document.getElementById("diff-close").addEventListener("click", function () { diffDialog.close(); });
   diffDialog.addEventListener("close", function () { diffRequest++; });
 
@@ -892,15 +957,17 @@
       }
       els.footerPath.textContent = "已打开独立窗口 · " + path;
     } catch (error) {
-      els.footerPath.textContent = error.message || "无法打开独立窗口";
-      els.footerPath.title = els.footerPath.textContent;
+      els.footerPath.textContent = "独立窗口不可用，已在面板显示差异";
+      openInlineDiff(path);
     }
   }
 
-  async function openInlineDiff(path) {
+  async function openInlineDiff(path, left, right) {
     if (!state.connected || !state.data) return;
     const request = ++diffRequest;
     diffTitle.textContent = path;
+    document.getElementById("diff-left-label").textContent = left || "修改前 · SVN 基准";
+    document.getElementById("diff-right-label").textContent = right || "修改后 · 工作副本";
     diffMessage.textContent = "正在读取文件差异…";
     diffMessage.classList.remove("hidden");
     diffScroll.classList.add("hidden");
@@ -908,7 +975,7 @@
     if (!diffDialog.open) diffDialog.showModal();
     try {
       const result = await rpc("tools/call", {
-        name: "svn_file_diff", arguments: { path: state.data.root, file: path }
+        name: left ? "svn_revision_diff" : "svn_file_diff", arguments: left ? { path: state.data.root, file: path, left, right } : { path: state.data.root, file: path }
       });
       if (request !== diffRequest) return;
       if (!result || result.isError || !result.structuredContent) {
@@ -923,6 +990,8 @@
       rows.forEach(function (item) {
         const row = document.createElement("div");
         row.className = "diff-grid";
+        row.dataset.kind = item.kind;
+        row.dataset.whitespace = String(!!item.whitespaceOnly);
         const oldStyle = item.kind !== "equal" && item.leftNumber !== null ? "diff-old" : "";
         const newStyle = item.kind !== "equal" && item.rightNumber !== null ? "diff-new" : "";
         row.append(diffCell(item.left, item.leftNumber, oldStyle, item.leftHtml),
@@ -934,11 +1003,99 @@
       diffScroll.classList.remove("hidden");
       diffScroll.scrollTop = 0;
       diffHorizontal.scrollLeft = 0;
-      requestAnimationFrame(measureDiffHorizontal);
+      requestAnimationFrame(() => { measureDiffHorizontal(); diffRuler.refresh(); });
     } catch (error) {
       if (request === diffRequest) diffMessage.textContent = error.message || "无法读取差异";
     }
   }
+
+  async function openHistory(path) {
+    historyPath = path;
+    const dialog = document.getElementById("history-dialog");
+    const list = document.getElementById("history-list");
+    const left = document.getElementById("history-left");
+    const right = document.getElementById("history-right");
+    document.getElementById("history-title").textContent = "提交历史 · " + path;
+    list.textContent = "正在读取历史…";
+    left.replaceChildren(); right.replaceChildren();
+    dialog.showModal();
+    try {
+      const result = await rpc("tools/call", {name:"svn_history", arguments:{path:state.data.root,file:path}});
+      if (result.isError || !result.structuredContent) throw new Error(result.content?.[0]?.text || "读取失败");
+      list.replaceChildren();
+      const entries = result.structuredContent.entries;
+      for (const entry of entries) {
+        for (const select of [left, right]) {
+          const option = document.createElement("option");
+          option.value = entry.revision; option.textContent = "r" + entry.revision;
+          select.appendChild(option);
+        }
+        const row = document.createElement("p");
+        row.textContent = "r" + entry.revision + " · " + entry.author + " · " + entry.date + "\\n" + entry.message;
+        row.style.whiteSpace = "pre-wrap";
+        list.appendChild(row);
+      }
+      if (!entries.length) list.textContent = "没有历史记录。";
+      if (entries.length > 1) left.selectedIndex = 1;
+      document.getElementById("history-compare").disabled = !entries.length;
+    } catch (error) { list.textContent = error.message; }
+  }
+  document.getElementById("history-close").onclick = () => document.getElementById("history-dialog").close();
+  document.getElementById("history-compare").onclick = () => {
+    const path = historyPath;
+    const left = document.getElementById("history-left").value;
+    const right = document.getElementById("history-right").value;
+    document.getElementById("history-dialog").close();
+    openInlineDiff(path, left, right);
+  };
+  let historyPath = "";
+  function showResolve(path) {
+    resolvePath = path;
+    document.getElementById("resolve-file").textContent = path;
+    rpc("tools/call", {name:"svn_conflict_details", arguments:{path:state.data.root,file:path}})
+      .then(result => {
+        const details = result.structuredContent;
+        if (details && resolvePath === path) document.getElementById("resolve-file").textContent =
+          path + " · " + (details.conflicts.length ? "已检测到冲突记录" : "请检查工作文件");
+      }).catch(() => {});
+    document.getElementById("resolve-dialog").showModal();
+  }
+  let resolvePath = "";
+  function compareConflict(left, right) {
+    document.getElementById("resolve-dialog").close();
+    openInlineDiff(resolvePath, left, right);
+  }
+  document.getElementById("resolve-base").onclick = () => compareConflict("CONFLICT_BASE", "CONFLICT_LOCAL");
+  document.getElementById("resolve-incoming").onclick = () => compareConflict("CONFLICT_LOCAL", "CONFLICT_INCOMING");
+  document.getElementById("resolve-cancel").onclick = () => document.getElementById("resolve-dialog").close();
+  document.getElementById("resolve-plan").onclick = () => {
+    const choice = document.getElementById("resolve-choice").value;
+    document.getElementById("resolve-dialog").close();
+    startWrite("resolve", [resolvePath], choice);
+  };
+  document.getElementById("update-btn").onclick = () => startWrite("update", ["."]);
+
+  function visiblePaths() {
+    return Array.from(els.tree.querySelectorAll(".row[data-path]"))
+      .filter(row => row.querySelector('input[type="checkbox"]'))
+      .map(row => row.dataset.path);
+  }
+  document.getElementById("select-visible").onclick = () => {
+    visiblePaths().forEach(path => state.selected.add(path)); renderTree(); updateSelection();
+  };
+  document.getElementById("invert-visible").onclick = () => {
+    visiblePaths().forEach(path => state.selected.has(path) ? state.selected.delete(path) : state.selected.add(path));
+    renderTree(); updateSelection();
+  };
+  document.getElementById("clear-selection").onclick = () => {
+    state.selected.clear(); renderTree(); updateSelection();
+  };
+  const typeFilter = document.getElementById("type-filter");
+  for (const ext of ["java","js","ts","vue","py","sql","xml","json","html","css","md","yml","yaml","swift"]) {
+    const option = document.createElement("option");
+    option.value = ext; option.textContent = ext.toUpperCase(); typeFilter.appendChild(option);
+  }
+  typeFilter.onchange = () => { state.typeFilter = typeFilter.value; renderTree(); updateSelection(); };
 
   function appendNodes(container, nodes, depth) {
     (nodes || []).forEach(function (node) {
@@ -956,8 +1113,28 @@
     });
   }
 
-  function toggleDir(path) {
-    if (state.collapsed.has(path)) state.collapsed.delete(path);
+  function findNode(nodes, path) {
+    for (const node of nodes || []) {
+      if (node.path === path) return node;
+      const found = findNode(node.children, path);
+      if (found) return found;
+    }
+    return null;
+  }
+  async function toggleDir(path) {
+    if (state.collapsed.has(path)) {
+      const node = findNode(state.data?.tree, path);
+      if (state.untrackedMode && node?.status === "unversioned" && !node.children) {
+        try {
+          const result = await rpc("tools/call", {name:"svn_untracked_children", arguments:{path:state.data.root,file:path}});
+          if (result.isError || !result.structuredContent) throw new Error(result.content?.[0]?.text || "读取失败");
+          node.children = result.structuredContent.children;
+          if (result.structuredContent.truncated) els.footerPath.textContent = "目录内容较多，已显示前 5000 项";
+          for (const child of node.children) if (child.type === "dir") state.collapsed.add(child.path);
+        } catch (error) { els.footerPath.textContent = error.message; return; }
+      }
+      state.collapsed.delete(path);
+    }
     else state.collapsed.add(path);
     renderTree();
     updateCollapseButton();
@@ -1080,16 +1257,43 @@
     updateSelection();
   }
 
-  async function refresh(targetPath) {
+  let activeScan = "";
+  let queuedScan = null;
+  document.getElementById("scan-cancel").onclick = async () => {
+    if (activeScan) {
+      await rpc("tools/call", {name:"cancel_svn_scan", arguments:{token:activeScan}});
+      activeScan = "";
+    }
+  };
+  async function refresh(targetPath, fresh = false) {
     if (!state.connected) return;
+    if (state.loading) { queuedScan = {path:targetPath, fresh}; return; }
     const path = targetPath || state.path || (state.data && state.data.root) || "";
-    const args = { untracked: state.untrackedMode, include_normal: !state.changedOnly && !state.untrackedMode };
+    const args = { untracked: state.untrackedMode, expand_untracked: !!(state.untrackedMode && state.filter.trim()), include_normal: !state.changedOnly && !state.untrackedMode };
     if (path) args.path = path;
     if (!state.untrackedMode && state.listFilter !== null) args.list_filter = state.listFilter;
     setLoading(true);
     clearError();
     try {
-      const result = await rpc("tools/call", { name: "svn_tree", arguments: args });
+      args.fresh = fresh;
+      const started = await rpc("tools/call", {name:"start_svn_scan", arguments:args});
+      if (started.isError || !started.structuredContent) throw new Error(started.content?.[0]?.text || "扫描失败");
+      const token = started.structuredContent.token;
+      activeScan = token;
+      document.getElementById("scan-cancel").classList.remove("hidden");
+      els.footerPath.textContent = "正在扫描工作副本…";
+      let result;
+      while (true) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        const poll = await rpc("tools/call", {name:"poll_svn_scan", arguments:{token}});
+        if (poll.isError) throw new Error(poll.content?.[0]?.text || "扫描失败");
+        const job = poll.structuredContent;
+        if (job.state === "cancelled" || !activeScan) return;
+        if (job.state === "running") continue;
+        if (job.state === "error") throw new Error(job.error || "扫描失败");
+        result = {structuredContent:job.result};
+        break;
+      }
       if (result && result.isError) {
         const message = (result.content && result.content[0] && result.content[0].text) || "SVN 扫描失败";
         throw new Error(message);
@@ -1101,7 +1305,13 @@
     } catch (error) {
       showError(error.message || "SVN 扫描失败");
     } finally {
+      activeScan = "";
+      document.getElementById("scan-cancel").classList.add("hidden");
       setLoading(false);
+      if (queuedScan) {
+        const next = queuedScan; queuedScan = null;
+        refresh(next.path, next.fresh);
+      }
     }
   }
 
@@ -1190,23 +1400,28 @@
   let writeBusy = false;
   const writeLabels = {
     changelist: "创建或加入变更列表", remove_changelist: "移出变更列表",
-    add: "添加到 SVN", commit: "提交所选文件"
+    add: "添加到 SVN", commit: "提交所选文件", update: "更新 SVN", resolve: "解决冲突"
   };
 
-  function startWrite(operation) {
-      if (!state.data || !state.selected.size || !state.connected) return;
+  let writeChoice = "";
+  function startWrite(operation, explicitFiles, choice = "") {
+      if (!state.data || (!state.selected.size && !explicitFiles) || !state.connected) return;
+      writeChoice = choice;
       writeOperation = operation;
-      writeFiles = Array.from(state.selected).sort();
+      writeFiles = explicitFiles || Array.from(state.selected).sort();
       writeRoot = state.data.root;
       writeToken = "";
       writeTitle.textContent = writeLabels[writeOperation];
-      writeScope.textContent = "已选择 " + writeFiles.length + " 个文件 · " + writeRoot;
+      writeScope.textContent = operation === "update" && writeFiles[0] === "."
+        ? "更新整个工作副本，可能合并本地改动并产生冲突 · " + writeRoot
+        : "已选择 " + writeFiles.length + " 个文件 · " + writeRoot;
       const needsValue = writeOperation === "commit" || writeOperation === "changelist";
       writeLabel.textContent = writeOperation === "commit" ? "提交说明" : "变更列表名称";
       writeLabel.classList.toggle("hidden", !needsValue);
       writeValue.classList.toggle("hidden", !needsValue);
       writeValue.value = "";
       writePreview.classList.add("hidden");
+      document.getElementById("write-files-preview").classList.add("hidden");
       writeError.classList.add("hidden");
       writeNext.textContent = "查看操作计划";
       writeNext.disabled = false;
@@ -1259,7 +1474,23 @@
     }
     if (!state.untrackedMode && node.type === "file") {
       action("查看文件差异", function () { openDiff(node.path); });
+      action("查看提交历史", function () { openHistory(node.path); });
       separator();
+    }
+    if (!state.untrackedMode) {
+      action("选择同目录文件", () => {
+        const parent = node.path.includes("/") ? node.path.slice(0, node.path.lastIndexOf("/")) : "";
+        for (const item of flattenFiles(state.data.tree, [])) {
+          const dir = item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : "";
+          if (dir === parent) state.selected.add(item.path);
+        }
+        renderTree(); updateSelection();
+      });
+      if (node.changelist) action("选择同一变更列表", () => {
+        for (const item of flattenFiles(state.data.tree, []))
+          if (item.changelist === node.changelist) state.selected.add(item.path);
+        renderTree(); updateSelection();
+      });
     }
     action("复制相对路径", function () { copyPath(node.path); });
     action("复制完整路径", function () {
@@ -1272,7 +1503,10 @@
     } else {
       action("创建 / 加入变更列表", function () { startWrite("changelist"); });
       if (node.changelist) action("移出变更列表", function () { startWrite("remove_changelist"); });
-      action("提交所选文件", function () { startWrite("commit"); });
+      if (node.type === "file") action("更新此文件", () => startWrite("update", [node.path]));
+      if (node.status === "conflicted") action("解决冲突", function () { showResolve(node.path); });
+      if (["modified", "added", "deleted", "replaced"].includes(node.status))
+        action("提交所选文件", function () { startWrite("commit"); });
     }
     fileMenu.classList.remove("hidden");
     fileMenu.style.left = "0px";
@@ -1321,7 +1555,7 @@
         ? { name: "execute_svn_write", arguments: { token: writeToken } }
         : { name: "prepare_svn_write", arguments: {
             path: writeRoot, operation: writeOperation, files: writeFiles,
-            name: value, message: value
+            name: value, message: value, choice: writeChoice
           }};
       const result = await rpc("tools/call", call);
       if (!result || result.isError || !result.structuredContent) {
@@ -1332,6 +1566,17 @@
         writeToken = plan.token;
         writePreview.textContent = plan.command + "\n\n" + plan.files.join("\n");
         writePreview.classList.remove("hidden");
+        const previewFiles = document.getElementById("write-files-preview");
+        previewFiles.replaceChildren();
+        if (writeOperation === "commit") {
+          for (const file of plan.files) {
+            const button = document.createElement("button");
+            button.className = "folder-entry"; button.textContent = "查看差异 · " + file;
+            button.onclick = () => openInlineDiff(file);
+            previewFiles.appendChild(button);
+          }
+          previewFiles.classList.remove("hidden");
+        }
         writeValue.classList.add("hidden");
         writeLabel.classList.add("hidden");
         writeNext.textContent = "确认执行";
@@ -1432,9 +1677,19 @@
     }
   });
 
+  document.addEventListener("keydown", event => {
+    if (!(event.metaKey || event.ctrlKey) || document.querySelector("dialog[open]")) return;
+    if (event.key.toLowerCase() === "f") { event.preventDefault(); els.search.focus(); }
+    if (event.shiftKey && event.key.toLowerCase() === "r") { event.preventDefault(); refresh(undefined, true); }
+  });
+  let searchTimer;
   els.search.addEventListener("input", function () {
     state.filter = els.search.value;
     renderTree();
+    if (state.untrackedMode) {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => refresh(), 350);
+    }
   });
 
   els.search.addEventListener("keydown", function (event) {

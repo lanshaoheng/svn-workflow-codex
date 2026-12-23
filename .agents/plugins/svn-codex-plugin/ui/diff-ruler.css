@@ -1,0 +1,11 @@
+.diff-viewport { display:flex; flex:1; min-height:0; min-width:0; position:relative; }
+.diff-viewport > .diff-scroll, .diff-viewport > main { flex:1; min-width:0; min-height:0; }
+.diff-ruler { position:relative; flex:none; width:13px; overflow:hidden; background:var(--ruler-bg, #8881); border-left:1px solid #8883; }
+.diff-ruler[hidden] { display:none; }
+.ruler-marks { position:absolute; inset:0; }
+.ruler-mark { position:absolute; left:2px; right:2px; width:auto; min-height:0; padding:0; border:0; border-radius:2px; cursor:pointer; opacity:.9; }
+.ruler-mark.insert { background:#16a34a; }
+.ruler-mark.delete { background:#dc2626; }
+.ruler-mark.replace { background:#3784e8; }
+.ruler-mark:hover, .ruler-mark:focus-visible { opacity:1; outline:1px solid currentColor; }
+.ruler-viewport { position:absolute; left:0; right:0; top:0; border:1px solid #8888; background:#8881; pointer-events:none; }

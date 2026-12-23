@@ -14,14 +14,16 @@ import shlex
 import subprocess
 import sys
 import time
+import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from syntax_highlight import highlight_lines
+import advanced
 
 SERVER_NAME = "svn-workflow"
-SERVER_VERSION = "0.22.0"
+SERVER_VERSION = "1.0.1"
 PENDING_PLANS: dict[str, dict[str, Any]] = {}
 UI_URI = "ui://svn/tree.html"
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -48,15 +50,72 @@ def send(payload: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+SCAN_JOBS = {}
+SCAN_LOCK = threading.Lock()
+SCAN_CONTEXT = threading.local()
+SCAN_CACHE = {}
+
+
+def start_scan(arguments, meta):
+    token = secrets.token_urlsafe(18)
+    cancel = threading.Event()
+    job = {"state": "running", "cancel": cancel, "created": time.time()}
+    with SCAN_LOCK:
+        for key, old in list(SCAN_JOBS.items()):
+            if time.time() - old["created"] > 300:
+                old["cancel"].set()
+                del SCAN_JOBS[key]
+        SCAN_JOBS[token] = job
+    def work():
+        SCAN_CONTEXT.cancel = cancel
+        try:
+            root = resolve_target(arguments.get("path"), meta)
+            result = scan_tree(root, bool(arguments.get("include_normal")), bool(arguments.get("untracked")),
+                               arguments.get("list_filter"), bool(arguments.get("expand_untracked")),
+                               bool(arguments.get("fresh")))
+            with SCAN_LOCK:
+                job.update(state="cancelled" if cancel.is_set() else "done", result=result)
+        except Exception as exc:
+            with SCAN_LOCK:
+                job.update(state="cancelled" if cancel.is_set() else "error", error=str(exc))
+    threading.Thread(target=work, daemon=True).start()
+    return {"token": token}
+
+
+def scan_job(token, cancel=False):
+    with SCAN_LOCK:
+        job = SCAN_JOBS.get(token)
+        if not job:
+            raise ValueError("扫描任务已过期")
+        if cancel:
+            job["cancel"].set()
+            return {"state": "cancelled"}
+        result = {key: job[key] for key in ("state", "result", "error") if key in job}
+        if job["state"] != "running":
+            del SCAN_JOBS[token]
+        return result
+
+
 def run_svn(args: list[str], cwd: str) -> str:
     try:
-        result = subprocess.run(
-            ["svn", *args],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        cancel = getattr(SCAN_CONTEXT, "cancel", None)
+        if cancel is None:
+            result = subprocess.run(["svn", *args], cwd=cwd, capture_output=True, text=True, timeout=30)
+        else:
+            process = subprocess.Popen(["svn", *args], cwd=cwd, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True)
+            deadline = time.monotonic() + 30
+            while True:
+                if cancel.is_set() or time.monotonic() > deadline:
+                    process.kill()
+                    process.communicate()
+                    raise RuntimeError("扫描已取消或超时")
+                try:
+                    stdout, stderr = process.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
     except FileNotFoundError as exc:
         raise RuntimeError("未找到 svn 命令，请先安装 Subversion CLI。") from exc
     except subprocess.TimeoutExpired as exc:
@@ -96,6 +155,10 @@ def file_diff(arguments: dict[str, Any]) -> dict[str, Any]:
         after = target.read_bytes()
     else:
         after = b""
+    return compare_content(relative, before, after)
+
+
+def compare_content(relative, before, after):
     if max(len(before), len(after)) > 1024 * 1024 or b"\x00" in before or b"\x00" in after:
         raise RuntimeError("二进制文件或超过 1 MB 的文件无法预览。")
     old = before.decode("utf-8", "replace").splitlines()
@@ -119,6 +182,10 @@ def file_diff(arguments: dict[str, Any]) -> dict[str, Any]:
     for row in rows:
         row["leftHtml"] = old_html[row["leftNumber"] - 1] if row["leftNumber"] else ""
         row["rightHtml"] = new_html[row["rightNumber"] - 1] if row["rightNumber"] else ""
+    for row in rows:
+        row["whitespaceOnly"] = (row["kind"] == "replace" and
+                                 "".join(row["left"].split()) == "".join(row["right"].split()))
+    advanced.inline_marks(rows)
     return {"file": relative.as_posix(), "language": language, "rows": rows}
 
 
@@ -143,7 +210,7 @@ def open_external_diff(arguments: dict[str, Any]) -> dict[str, Any]:
         changed = row["kind"] != "equal"
         marker = " change-start" if changed and not previous_change else ""
         previous_change = changed
-        rows.append(f'<div class="row{marker}">' + cell(row["leftHtml"], row["leftNumber"], left) +
+        rows.append(f'<div class="row{marker}" data-kind="{row["kind"]}" data-whitespace="{str(row.get("whitespaceOnly", False)).lower()}">' + cell(row["leftHtml"], row["leftNumber"], left) +
                     cell(row["rightHtml"], row["rightNumber"], right) + '</div>')
     document = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -167,15 +234,19 @@ main{overflow:auto;flex:1;min-height:0}
 #horizontal[hidden]{display:none}
 #horizontal-size{height:1px}
 .old{background:#dc262624}.new{background:#16a34a24}
+mark{color:inherit;background:#f59e0b55;border-radius:2px}
+.unified .row{display:block}.unified .row[data-kind="equal"] .cell:first-child{display:none}
+.unified .cell{border-right:0}.unified .head{display:none}
+.hide-space .row[data-whitespace="true"]{display:none}
 @media(prefers-color-scheme:dark){.old{background:#dc262635}.new{background:#16a34a35}}
 </style><body>"""
     document = document.replace("</style>", (PLUGIN_ROOT / "ui" / "syntax.css").read_text(encoding="utf-8") + "\n</style>")
     document += "<header>" + html.escape(data["file"]) + "</header>"
     document += ('<nav><span>' + html.escape(data["language"]) + '</span><button id="prev">上一处</button>'
-                 '<button id="next">下一处</button><span id="count"></span></nav><main>'
+                 '<button id="next">下一处</button><button id="unify">统一视图</button><button id="space">忽略空白改动</button><span id="count"></span></nav><div class="diff-viewport"><main>'
                  '<div class="head"><div>修改前 · SVN 基准</div><div>修改后 · 工作副本</div></div>')
     document += "".join(rows) or "<p>文件内容为空。</p>"
-    document += """</main><div id="horizontal" tabindex="0" aria-label="同步横向滚动"><div id="horizontal-size"></div></div><script>
+    document += """</main><aside id="ruler" class="diff-ruler" aria-label="变更位置"></aside></div><div id="horizontal" tabindex="0" aria-label="同步横向滚动"><div id="horizontal-size"></div></div><script>
 const horizontal = document.getElementById('horizontal');
 const size = document.getElementById('horizontal-size');
 const clips = Array.from(document.querySelectorAll('.code-clip'));
@@ -194,8 +265,10 @@ document.querySelector('main').addEventListener('wheel', e => {
   if(e.deltaX && !horizontal.hidden){e.preventDefault(); horizontal.scrollLeft += e.deltaX;}
 }, {passive:false});
 window.addEventListener('resize', measure);
-if(document.fonts) document.fonts.ready.then(measure);
+if(document.fonts) document.fonts.ready.then(() => { measure(); ruler.refresh(); });
 requestAnimationFrame(measure);
+const ruler = createDiffRuler(document.querySelector('main'), document.getElementById('ruler'), '.row', '.head');
+ruler.refresh();
 const changes = Array.from(document.querySelectorAll('.change-start'));
 const count = document.getElementById('count');
 let current = -1;
@@ -206,12 +279,24 @@ function jump(direction){if(!changes.length)return; current = current < 0 ? (dir
   const main = document.querySelector('main');
   main.scrollTop += changes[current].getBoundingClientRect().top - main.getBoundingClientRect().top - document.querySelector('.head').offsetHeight - 8;
   update();}
+document.getElementById('space').onclick = event => {
+  const on = document.querySelector('main').classList.toggle('hide-space');
+  event.target.textContent = on ? '显示空白改动' : '忽略空白改动'; measure(); ruler.refresh();
+};
+document.getElementById('unify').onclick = (event) => {
+  const on = document.querySelector('main').classList.toggle('unified');
+  event.target.textContent = on ? '左右视图' : '统一视图'; measure(); ruler.refresh();
+};
 document.getElementById('prev').onclick = () => jump(-1);
 document.getElementById('next').onclick = () => jump(1);
 document.addEventListener('keydown', e => {if(e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')){
   e.preventDefault(); jump(e.key === 'ArrowDown' ? 1 : -1);}});
 update();
 </script></body></html>"""
+    ruler_script = (PLUGIN_ROOT / "ui" / "diff-ruler.js").read_text(encoding="utf-8")
+    ruler_style = (PLUGIN_ROOT / "ui" / "diff-ruler.css").read_text(encoding="utf-8")
+    document = document.replace("</style>", ruler_style + "\n</style>", 1)
+    document = document.replace("<script>", "<script>" + ruler_script + "</script><script>", 1)
     try:
         file.write_text(document, encoding="utf-8")
         subprocess.Popen([str(helper), str(file)], stdin=subprocess.DEVNULL,
@@ -228,7 +313,7 @@ def prepare_write(arguments: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("请先打开 SVN 工作副本。")
     operation = arguments.get("operation")
     paths = arguments.get("files")
-    if operation not in {"commit", "changelist", "remove_changelist", "add"}:
+    if operation not in {"commit", "changelist", "remove_changelist", "add", "update", "resolve"}:
         raise RuntimeError("不支持的操作。")
     if not isinstance(paths, list) or not paths or len(paths) > 600:
         raise RuntimeError("请选择需要操作的文件。")
@@ -240,10 +325,10 @@ def prepare_write(arguments: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(value, str) or not value or chr(0) in value:
             raise RuntimeError("文件路径无效。")
         relative = Path(value)
-        if relative.is_absolute() or ".." in relative.parts or str(relative) == ".":
+        if relative.is_absolute() or ".." in relative.parts or (str(relative) == "." and operation != "update"):
             raise RuntimeError("文件必须位于当前工作副本内。")
         candidate = base / relative
-        if not candidate.parent.resolve().is_relative_to(base) or (candidate.is_dir() and operation != "add"):
+        if (str(relative) != "." and not candidate.parent.resolve().is_relative_to(base)) or (candidate.is_dir() and operation not in {"add", "update", "resolve"}):
             raise RuntimeError(f"请选择文件：{value}")
         key = relative.as_posix()
         if key in files:
@@ -263,7 +348,11 @@ def prepare_write(arguments: dict[str, Any]) -> dict[str, Any]:
             "changelist": {"normal", "modified", "added", "replaced"},
             "remove_changelist": {"normal", "modified", "added", "replaced", "deleted", "missing"},
             "add": {"unversioned"},
+            "update": {"normal", "modified", "added", "deleted", "replaced", "conflicted", "missing", "none"},
+            "resolve": {"conflicted"},
         }
+        if operation == "update" and key == ".":
+            item = "normal"
         if item not in allowed[operation]:
             raise RuntimeError(f"{key} 的状态 {item} 不支持此操作。")
         files.append(key)
@@ -281,15 +370,28 @@ def prepare_write(arguments: dict[str, Any]) -> dict[str, Any]:
         args = ["changelist", name.strip(), "--", *targets]
     elif operation == "remove_changelist":
         args = ["changelist", "--remove", "--", *targets]
+    elif operation == "update":
+        args = ["update", "--accept", "postpone", "--", *targets]
+    elif operation == "resolve":
+        choice = arguments.get("choice")
+        if choice not in {"working", "mine-full", "theirs-full"}:
+            raise RuntimeError("请选择冲突解决方式。")
+        args = ["resolve", "--accept", choice, "--depth", "empty", "--", *targets]
     else:
         args = ["add", "--parents", "--depth", "empty", "--", *targets]
+    fingerprints = {}
+    if operation in {"commit", "resolve"}:
+        fingerprints = {key: advanced.fingerprint(root, key) for key in files}
+    if operation == "update":
+        # Include the complete local status because directory updates affect descendants.
+        snapshot = statuses.copy()
     now = time.time()
     for token, plan in list(PENDING_PLANS.items()):
         if plan["expires"] < now:
             del PENDING_PLANS[token]
     token = secrets.token_urlsafe(24)
     command = shlex.join(["svn", *args])
-    PENDING_PLANS[token] = {"root": root, "args": args, "snapshot": snapshot, "expires": now + 300}
+    PENDING_PLANS[token] = {"root": root, "args": args, "snapshot": snapshot, "fingerprints": fingerprints, "all_status": operation == "update", "expires": now + 300}
     return {"token": token, "root": root, "command": command, "files": files}
 
 
@@ -298,6 +400,10 @@ def execute_write(token: str) -> dict[str, Any]:
     if not plan or plan["expires"] < time.time():
         raise RuntimeError("操作计划已过期，请重新生成。")
     statuses = read_status(plan["root"])
+    if plan.get("all_status") and statuses != plan["snapshot"]:
+        raise RuntimeError("工作副本状态已变化，请重新预览。")
+    if any(advanced.fingerprint(plan["root"], path) != value for path, value in plan.get("fingerprints", {}).items()):
+        raise RuntimeError("文件内容或属性已变化，请重新预览。")
     if any(statuses.get(path, {}) != status for path, status in plan["snapshot"].items()):
         raise RuntimeError("文件状态已变化，请刷新后重新确认。")
     try:
@@ -308,6 +414,8 @@ def execute_write(token: str) -> dict[str, Any]:
         raise RuntimeError("操作超时。请先查看 SVN 状态和提交记录，确认结果后再操作。") from exc
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "SVN 操作失败")
+    with SCAN_LOCK:
+        SCAN_CACHE.clear()
     return {"output": result.stdout.strip() or "操作完成"}
 
 
@@ -322,8 +430,8 @@ def read_info(cwd: str) -> dict[str, str]:
     }
 
 
-def read_status(cwd: str) -> dict[str, dict[str, str]]:
-    root = ET.fromstring(run_svn(["status", "--xml", "--verbose"], cwd))
+def read_status(cwd: str, verbose: bool = True) -> dict[str, dict[str, str]]:
+    root = ET.fromstring(run_svn(["status", "--xml", *(["--verbose"] if verbose else [])], cwd))
     statuses: dict[str, dict[str, str]] = {}
     lists = {
         entry.get("path", "").replace("\\", "/"): group.get("name", "")
@@ -354,7 +462,7 @@ def aggregate_status(children: list[dict[str, Any]]) -> str:
 
 
 def scan_tree(root_path: str, include_normal: bool = False, untracked: bool = False,
-              list_filter: str | None = None) -> dict[str, Any]:
+              list_filter: str | None = None, expand_untracked: bool = False, fresh: bool = False) -> dict[str, Any]:
     cwd = str(Path(root_path).resolve())
     if not Path(cwd).is_dir():
         raise RuntimeError(f"目录不存在：{cwd}")
@@ -364,7 +472,15 @@ def scan_tree(root_path: str, include_normal: bool = False, untracked: bool = Fa
     cwd = wc_root
 
     info = read_info(cwd)
-    statuses = read_status(cwd)
+    cache_key = (cwd, include_normal)
+    with SCAN_LOCK:
+        cached = SCAN_CACHE.get(cache_key)
+    if not fresh and cached and time.monotonic() - cached[0] < 2:
+        statuses = cached[1]
+    else:
+        statuses = read_status(cwd, verbose=include_normal)
+        with SCAN_LOCK:
+            SCAN_CACHE[cache_key] = (time.monotonic(), statuses)
     nodes: dict[str, dict[str, Any]] = {}
     tree: list[dict[str, Any]] = []
     truncated = False
@@ -405,11 +521,14 @@ def scan_tree(root_path: str, include_normal: bool = False, untracked: bool = Fa
                 continue
         insert(path, status, meta["changelist"], item.is_dir() and not item.is_symlink())
 
-    if untracked:
+    if untracked and expand_untracked:
         # SVN reports an unversioned directory as one entry. Expand it for selection.
         remaining = 5000
         def expand(directory: Path, relative: str, depth: int) -> None:
             nonlocal remaining, truncated
+            cancel = getattr(SCAN_CONTEXT, "cancel", None)
+            if cancel and cancel.is_set():
+                raise RuntimeError("扫描已取消")
             if depth > MAX_DEPTH or remaining <= 0:
                 truncated = True
                 return
@@ -440,6 +559,10 @@ def scan_tree(root_path: str, include_normal: bool = False, untracked: bool = Fa
             if node["type"] == "dir":
                 sort_tree(node.get("children", []))
     sort_tree(tree)
+    if untracked and not expand_untracked:
+        for node in nodes.values():
+            if node["type"] == "dir" and not node.get("children"):
+                node.pop("children", None)
     counts: dict[str, int] = {}
     changelists: dict[str, int] = {}
     for item in statuses.values():
@@ -449,7 +572,7 @@ def scan_tree(root_path: str, include_normal: bool = False, untracked: bool = Fa
             name = item["changelist"]
             changelists[name] = changelists.get(name, 0) + 1
 
-    remember_workspace(wc_root)
+    remember_workspace(wc_root, root_path)
     return {
         "root": cwd,
         "wc_root": wc_root,
@@ -507,6 +630,10 @@ def read_ui_html() -> str:
     # Escape markup inside the script while preserving the trusted bundled SVGs.
     icon_json = json.dumps(icons, ensure_ascii=True).replace("<", "\\u003c")
     page = page.replace("/* FILE_ICON_ASSETS */ {}", icon_json, 1)
+    ruler_script = (PLUGIN_ROOT / "ui" / "diff-ruler.js").read_text(encoding="utf-8")
+    ruler_style = (PLUGIN_ROOT / "ui" / "diff-ruler.css").read_text(encoding="utf-8")
+    page = page.replace("/* DIFF_RULER_SCRIPT */", ruler_script, 1)
+    syntax += "\n" + ruler_style
     return page.replace("</style>", syntax + "\n</style>", 1)
 
 
@@ -524,13 +651,20 @@ def working_copy_root(path: str) -> str | None:
     return None
 
 
-def remember_workspace(root: str) -> None:
+def remember_workspace(root: str, workspace: str | None = None) -> None:
     try:
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        STATE_FILE.write_text(
-            json.dumps({"last_root": root}, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        try:
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        data["last_root"] = root
+        projects = data.setdefault("projects", {})
+        projects[str(Path(workspace or root).resolve())] = root
+        projects[str(Path(root).resolve())] = root
+        temporary = STATE_FILE.with_name(STATE_FILE.name + ".tmp")
+        temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(STATE_FILE)
     except OSError:
         pass
 
@@ -566,6 +700,17 @@ def default_workspace(meta: dict[str, Any]) -> str:
     if not directory:
         directory = os.environ.get("CODEX_WORKSPACE_ROOT") or os.environ.get("CODEX_WORKSPACE")
     root = working_copy_root(directory) if directory else None
+    if directory and not root:
+        try:
+            saved = json.loads(STATE_FILE.read_text(encoding="utf-8")).get("projects", {}).get(str(Path(directory).resolve()))
+            if saved:
+                root = working_copy_root(saved)
+        except (OSError, ValueError, AttributeError):
+            pass
+    if not directory:
+        saved = remembered_workspace()
+        if saved:
+            return saved
     if root:
         return root
     if directory:
@@ -649,6 +794,64 @@ def handle_tool_call(name: str, arguments: dict[str, Any], meta: dict[str, Any] 
                     "structuredContent": data, "isError": False}
         except (OSError, RuntimeError, ValueError) as exc:
             return error_payload(str(exc))
+    if name in {"start_svn_scan", "poll_svn_scan", "cancel_svn_scan"}:
+        try:
+            data = (start_scan(arguments, meta or {}) if name == "start_svn_scan"
+                    else scan_job(str(arguments.get("token") or ""), name == "cancel_svn_scan"))
+            return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+                    "structuredContent": data, "isError": False}
+        except (ValueError, RuntimeError) as exc:
+            return error_payload(str(exc))
+    if name == "svn_untracked_children":
+        try:
+            root = working_copy_root(str(arguments.get("path") or ""))
+            if not root or not arguments.get("path"):
+                raise ValueError("请先打开工作副本")
+            key, directory = advanced.target(root, arguments.get("file"))
+            if directory.is_symlink() or not directory.resolve().is_relative_to(Path(root)):
+                raise ValueError("目录无效")
+            statuses = read_status(root)
+            if not any(meta["status"] == "unversioned" and
+                       (key == path or key.startswith(path + "/")) for path, meta in statuses.items()):
+                raise ValueError("请选择未版本化目录")
+            children = []
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.name in EXCLUDED_DIRS or entry.name.startswith(".DS_Store"):
+                        continue
+                    children.append({"name": entry.name, "path": key + "/" + entry.name,
+                                     "type": "dir" if entry.is_dir(follow_symlinks=False) else "file",
+                                     "status": "unversioned", "changelist": ""})
+                    if len(children) >= 5000:
+                        break
+            return {"content": [{"type": "text", "text": "目录已载入"}],
+                    "structuredContent": {"children": children, "truncated": len(children) >= 5000}}
+        except (OSError, RuntimeError, ValueError) as exc:
+            return error_payload(str(exc))
+    if name in {"svn_history", "svn_revision_diff", "svn_conflict_details"}:
+        try:
+            root = working_copy_root(str(arguments.get("path") or ""))
+            if not root or not arguments.get("path"):
+                raise ValueError("请先打开工作副本")
+            file = arguments.get("file", ".")
+            if name == "svn_history":
+                data = advanced.history(root, file, arguments.get("limit", 50))
+            elif name == "svn_revision_diff":
+                key, _ = advanced.target(root, file)
+                left = advanced.revision_content(root, key, arguments.get("left", "BASE"))
+                right = advanced.revision_content(root, key, arguments.get("right", "WORKING"))
+                data = compare_content(Path(key), left, right)
+                data["leftLabel"] = str(arguments.get("left", "BASE"))
+                data["rightLabel"] = str(arguments.get("right", "WORKING"))
+            else:
+                key, _ = advanced.target(root, file)
+                xml = ET.fromstring(advanced.run(root, ["info", "--xml", "--", advanced.peg(key)]))
+                data = {"file": key, "conflicts": [ET.tostring(e, encoding="unicode") for e in xml.findall(".//conflict")],
+                        "working": advanced.revision_content(root, key, "WORKING").decode("utf-8", "replace")}
+            return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+                    "structuredContent": data, "isError": False}
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired, ET.ParseError) as exc:
+            return error_payload(str(exc))
     if name == "svn_file_diff":
         try:
             data = file_diff(arguments)
@@ -680,6 +883,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any], meta: dict[str, Any] 
             include_normal=bool(arguments.get("include_normal")) if name == "svn_tree" else False,
             untracked=bool(arguments.get("untracked")) if name == "svn_tree" else False,
             list_filter=arguments.get("list_filter") if name == "svn_tree" else None,
+            expand_untracked=bool(arguments.get("expand_untracked")) if name == "svn_tree" else False,
         ))
     except Exception as exc:  # noqa: BLE001 - surfaced to the model as tool text
         if name in {"show_svn_tree", "open_version_control"}:
@@ -690,6 +894,29 @@ def handle_tool_call(name: str, arguments: dict[str, Any], meta: dict[str, Any] 
 
 
 TOOLS = [
+    {"name": "start_svn_scan", "description": "Start a cancellable SVN scan",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}, "include_normal": {"type": "boolean"},
+         "untracked": {"type": "boolean"}, "expand_untracked": {"type": "boolean"},
+         "list_filter": {"type": "string"}, "fresh": {"type": "boolean"}}, "additionalProperties": False},
+     "_meta": {"ui": {"visibility": ["app"]}}},
+    *[{"name": name, "description": "Manage SVN scan",
+       "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}},
+                       "required": ["token"], "additionalProperties": False},
+       "_meta": {"ui": {"visibility": ["app"]}}}
+      for name in ("poll_svn_scan", "cancel_svn_scan")],
+
+    *[{"name": name, "description": description,
+       "inputSchema": {"type": "object", "properties": {
+           "path": {"type": "string"}, "file": {"type": "string"},
+           **extra}, "required": ["path", "file"], "additionalProperties": False},
+       "annotations": {"readOnlyHint": True}, "_meta": {"ui": {"visibility": ["app"]}}}
+      for name, description, extra in [
+          ("svn_untracked_children", "List children of an unversioned directory", {}),
+          ("svn_history", "Read file revision history", {"limit": {"type": "integer"}}),
+          ("svn_revision_diff", "Compare two revisions", {"left": {"type": "string"}, "right": {"type": "string"}}),
+          ("svn_conflict_details", "Read conflict metadata", {})]],
+
     {
         "name": "open_svn_diff_window",
         "description": "Open an independent macOS window showing the SVN file comparison.",
@@ -718,8 +945,9 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "operation": {"type": "string", "enum": ["commit", "changelist", "remove_changelist", "add"]},
+                "operation": {"type": "string", "enum": ["commit", "changelist", "remove_changelist", "add", "update", "resolve"]},
                 "files": {"type": "array", "items": {"type": "string"}},
+                "choice": {"type": "string", "enum": ["working", "mine-full", "theirs-full"]},
                 "name": {"type": "string"},
                 "message": {"type": "string"},
             },
@@ -756,6 +984,7 @@ TOOLS = [
             "properties": {
                 "path": {"type": "string", "description": "Working copy directory; defaults to the current working directory."},
                 "untracked": {"type": "boolean", "description": "Show only unversioned files and directories."},
+                "expand_untracked": {"type": "boolean"},
                 "include_normal": {"type": "boolean", "description": "Include unchanged versioned files."},
                 "list_filter": {"type": "string", "description": "Changelist name, or empty string for files without a changelist."}
             },
