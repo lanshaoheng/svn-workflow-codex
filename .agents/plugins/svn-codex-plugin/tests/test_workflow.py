@@ -46,6 +46,45 @@ class WorkflowTest(unittest.TestCase):
         server.execute_write(plan["token"])
         self.assertIn("change", advanced.history(str(self.wc), "a.java")["entries"][0]["message"])
 
+    def test_batch_fingerprints_and_property_recheck(self):
+        from unittest.mock import patch
+        for name in ["b.java", "name@v.java"]:
+            (self.wc / name).write_text("new")
+            self.cmd("svn", "add", name + ("@" if "@" in name else ""), cwd=self.wc)
+        (self.wc / "a.java").write_text("changed")
+        paths = ["a.java", "b.java", "name@v.java"]
+        with patch.object(advanced, "run", wraps=advanced.run) as run:
+            values = advanced.fingerprints(str(self.wc), paths)
+        self.assertEqual(set(values), set(paths))
+        self.assertEqual(run.call_count, 2)
+        plan = server.prepare_write({"path": str(self.wc), "operation": "commit",
+                                     "files": paths, "message": "batch"})
+        self.cmd("svn", "propset", "custom:example", "changed", "a.java", cwd=self.wc)
+        with self.assertRaisesRegex(RuntimeError, "内容或属性"):
+            server.execute_write(plan["token"])
+
+    def test_missing_delete_and_restore(self):
+        file = self.wc / "a.java"
+        file.unlink()
+        plan = server.prepare_write({"path": str(self.wc), "operation": "revert", "files": ["a.java"]})
+        server.execute_write(plan["token"])
+        self.assertTrue(file.exists())
+        file.unlink()
+        plan = server.prepare_write({"path": str(self.wc), "operation": "delete_missing", "files": ["a.java"]})
+        server.execute_write(plan["token"])
+        self.assertEqual(server.read_status(str(self.wc))["a.java"]["status"], "deleted")
+        with self.assertRaises(RuntimeError):
+            server.prepare_write({"path": str(self.wc), "operation": "delete_missing", "files": ["a.java"]})
+
+    def test_revert_rechecks_local_changes(self):
+        file = self.wc / "a.java"
+        file.write_text("first")
+        plan = server.prepare_write({"path": str(self.wc), "operation": "revert", "files": ["a.java"]})
+        file.write_text("second")
+        with self.assertRaisesRegex(RuntimeError, "内容或属性"):
+            server.execute_write(plan["token"])
+        self.assertEqual(file.read_text(), "second")
+
     def test_diff_and_lazy_tree(self):
         (self.wc / "a.java").write_text("class A {\n  int x = 2;\n}\n")
         data = server.file_diff({"path": str(self.wc), "file": "a.java"})
@@ -88,6 +127,57 @@ class WorkflowTest(unittest.TestCase):
         old = advanced.revision_content(str(self.wc), "a.java", "1")
         new = advanced.revision_content(str(self.wc), "a.java", "WORKING")
         self.assertNotEqual(old, new)
+
+    def test_remote_changes_log_and_pinned_update(self):
+        other = self.base / "other"
+        self.cmd("svn", "checkout", self.repo.as_uri(), str(other))
+        (other / "a.java").write_text("remote change\n")
+        (other / "new.txt").write_text("new")
+        self.cmd("svn", "add", "new.txt", cwd=other)
+        self.cmd("svn", "commit", "-m", "team change", cwd=other)
+        (self.wc / "a.java").write_text("local change\n")
+        result = server.remote_status(str(self.wc))
+        changes = {row["path"]: row for row in result["changes"]}
+        self.assertEqual(changes["a.java"]["status"], "modified")
+        self.assertTrue(changes["a.java"]["localChanged"])
+        self.assertEqual(changes["new.txt"]["status"], "added")
+        entry = server.remote_log(str(self.wc))["entries"][0]
+        self.assertEqual(entry["message"], "team change")
+        self.assertEqual(entry["pathCount"], 2)
+        self.assertEqual({p["path"]: p["action"] for p in entry["paths"]},
+                         {"a.java": "M", "new.txt": "A"})
+        plan = server.prepare_write({"path": str(self.wc), "operation": "update", "files": ["."]})
+        self.assertIn("-r 2", plan["command"])
+        (other / "later.txt").write_text("later")
+        self.cmd("svn", "add", "later.txt", cwd=other)
+        self.cmd("svn", "commit", "-m", "later", cwd=other)
+        response = server.execute_write(plan["token"])
+        self.assertIn("a.java", response["conflicts"])
+        self.assertTrue((self.wc / "new.txt").exists())
+        self.assertFalse((self.wc / "later.txt").exists())
+        self.assertIn("later.txt", {row["path"] for row in server.remote_status(str(self.wc))["changes"]})
+
+    def test_remote_log_filters_other_projects(self):
+        other = self.base / "other"
+        self.cmd("svn", "checkout", self.repo.as_uri(), str(other))
+        for directory in ("project", "sibling"):
+            (other / directory).mkdir()
+            (other / directory / "file.txt").write_text(directory)
+        self.cmd("svn", "add", "project", "sibling", cwd=other)
+        self.cmd("svn", "commit", "-m", "both projects", cwd=other)
+        project = self.base / "project-wc"
+        self.cmd("svn", "checkout", self.repo.as_uri() + "/project", str(project))
+        entry = server.remote_log(str(project))["entries"][0]
+        self.assertEqual({p["path"] for p in entry["paths"]}, {".", "file.txt"})
+
+    def test_remote_deletion(self):
+        other = self.base / "other"
+        self.cmd("svn", "checkout", self.repo.as_uri(), str(other))
+        self.cmd("svn", "delete", "a.java", cwd=other)
+        self.cmd("svn", "commit", "-m", "remove", cwd=other)
+        changes = {row["path"]: row for row in server.remote_status(str(self.wc))["changes"]}
+        self.assertEqual(changes["a.java"]["status"], "deleted")
+        self.assertTrue((self.wc / "a.java").exists())
 
     def test_update_and_resolve(self):
         other = self.base / "other"

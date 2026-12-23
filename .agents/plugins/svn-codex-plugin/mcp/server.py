@@ -23,7 +23,7 @@ from syntax_highlight import highlight_lines
 import advanced
 
 SERVER_NAME = "svn-workflow"
-SERVER_VERSION = "1.0.2"
+SERVER_VERSION = "1.2.2"
 PENDING_PLANS: dict[str, dict[str, Any]] = {}
 UI_URI = "ui://svn/tree.html"
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -70,9 +70,11 @@ def start_scan(arguments, meta):
         SCAN_CONTEXT.cancel = cancel
         try:
             root = resolve_target(arguments.get("path"), meta)
-            result = scan_tree(root, bool(arguments.get("include_normal")), bool(arguments.get("untracked")),
-                               arguments.get("list_filter"), bool(arguments.get("expand_untracked")),
-                               bool(arguments.get("fresh")))
+            result = (remote_log(root) if arguments.get("remote_log") else
+                      remote_status(root) if arguments.get("remote") else
+                      scan_tree(root, bool(arguments.get("include_normal")), bool(arguments.get("untracked")),
+                                arguments.get("list_filter"), bool(arguments.get("expand_untracked")),
+                                bool(arguments.get("fresh"))))
             with SCAN_LOCK:
                 job.update(state="cancelled" if cancel.is_set() else "done", result=result)
         except Exception as exc:
@@ -96,15 +98,15 @@ def scan_job(token, cancel=False):
         return result
 
 
-def run_svn(args: list[str], cwd: str) -> str:
+def run_svn(args: list[str], cwd: str, timeout: int = 30) -> str:
     try:
         cancel = getattr(SCAN_CONTEXT, "cancel", None)
         if cancel is None:
-            result = subprocess.run(["svn", *args], cwd=cwd, capture_output=True, text=True, timeout=30)
+            result = subprocess.run(["svn", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout)
         else:
             process = subprocess.Popen(["svn", *args], cwd=cwd, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True)
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + timeout
             while True:
                 if cancel.is_set() or time.monotonic() > deadline:
                     process.kill()
@@ -313,7 +315,7 @@ def prepare_write(arguments: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("请先打开 SVN 工作副本。")
     operation = arguments.get("operation")
     paths = arguments.get("files")
-    if operation not in {"commit", "changelist", "remove_changelist", "add", "update", "resolve"}:
+    if operation not in {"commit", "changelist", "remove_changelist", "add", "update", "resolve", "delete_missing", "revert"}:
         raise RuntimeError("不支持的操作。")
     if not isinstance(paths, list) or not paths or len(paths) > 600:
         raise RuntimeError("请选择需要操作的文件。")
@@ -328,7 +330,7 @@ def prepare_write(arguments: dict[str, Any]) -> dict[str, Any]:
         if relative.is_absolute() or ".." in relative.parts or (str(relative) == "." and operation != "update"):
             raise RuntimeError("文件必须位于当前工作副本内。")
         candidate = base / relative
-        if (str(relative) != "." and not candidate.parent.resolve().is_relative_to(base)) or (candidate.is_dir() and operation not in {"add", "update", "resolve"}):
+        if (str(relative) != "." and not candidate.parent.resolve().is_relative_to(base)) or (candidate.is_dir() and operation not in {"add", "update", "resolve", "delete_missing", "revert"}):
             raise RuntimeError(f"请选择文件：{value}")
         key = relative.as_posix()
         if key in files:
@@ -350,13 +352,23 @@ def prepare_write(arguments: dict[str, Any]) -> dict[str, Any]:
             "add": {"unversioned"},
             "update": {"normal", "modified", "added", "deleted", "replaced", "conflicted", "missing", "none"},
             "resolve": {"conflicted"},
+            "delete_missing": {"missing"},
+            "revert": {"modified", "added", "deleted", "missing", "replaced", "conflicted"},
         }
+        if operation == "remove_changelist" and not status.get("changelist"):
+            raise RuntimeError(f"{key} 未加入变更列表。")
         if operation == "update" and key == ".":
             item = "normal"
         if item not in allowed[operation]:
             raise RuntimeError(f"{key} 的状态 {item} 不支持此操作。")
         files.append(key)
         snapshot[key] = statuses.get(key, {})
+    if operation in {"delete_missing", "revert"}:
+        kinds = advanced.file_kinds(root, files)
+        if any(kind != "file" for kind in kinds.values()):
+            raise RuntimeError("此操作仅支持文件，请单独处理目录。")
+        if len(kinds) != len(files):
+            raise RuntimeError("无法确认文件类型。")
     targets = [name + "@" if "@" in name else name for name in files]
     if operation == "commit":
         message = arguments.get("message")
@@ -371,7 +383,16 @@ def prepare_write(arguments: dict[str, Any]) -> dict[str, Any]:
     elif operation == "remove_changelist":
         args = ["changelist", "--remove", "--", *targets]
     elif operation == "update":
-        args = ["update", "--accept", "postpone", "--", *targets]
+        # Pin the repository revision shown in the confirmation to avoid updating
+        # to a newer revision than the one the user reviewed.
+        revision = run_svn(["--non-interactive", "info", "--show-item", "revision", "-r", "HEAD", "--", "."], root).strip()
+        if not revision.isdigit():
+            raise RuntimeError("无法获取仓库最新版本，请检查连接。")
+        args = ["update", "--non-interactive", "--ignore-externals", "-r", revision, "--accept", "postpone", "--", *targets]
+    elif operation == "delete_missing":
+        args = ["delete", "--force", "--", *targets]
+    elif operation == "revert":
+        args = ["revert", "--depth", "empty", "--", *targets]
     elif operation == "resolve":
         choice = arguments.get("choice")
         if choice not in {"working", "mine-full", "theirs-full"}:
@@ -380,8 +401,8 @@ def prepare_write(arguments: dict[str, Any]) -> dict[str, Any]:
     else:
         args = ["add", "--parents", "--depth", "empty", "--", *targets]
     fingerprints = {}
-    if operation in {"commit", "resolve"}:
-        fingerprints = {key: advanced.fingerprint(root, key) for key in files}
+    if operation in {"commit", "resolve", "delete_missing", "revert"}:
+        fingerprints = advanced.fingerprints(root, files)
     if operation == "update":
         # Include the complete local status because directory updates affect descendants.
         snapshot = statuses.copy()
@@ -402,10 +423,10 @@ def execute_write(token: str) -> dict[str, Any]:
     statuses = read_status(plan["root"])
     if plan.get("all_status") and statuses != plan["snapshot"]:
         raise RuntimeError("工作副本状态已变化，请重新预览。")
-    if any(advanced.fingerprint(plan["root"], path) != value for path, value in plan.get("fingerprints", {}).items()):
-        raise RuntimeError("文件内容或属性已变化，请重新预览。")
     if any(statuses.get(path, {}) != status for path, status in plan["snapshot"].items()):
         raise RuntimeError("文件状态已变化，请刷新后重新确认。")
+    if plan.get("fingerprints") and advanced.fingerprints(plan["root"], list(plan["fingerprints"])) != plan["fingerprints"]:
+        raise RuntimeError("文件内容或属性已变化，请重新预览。")
     try:
         result = subprocess.run(
             ["svn", *plan["args"]], cwd=plan["root"], capture_output=True, text=True, timeout=300
@@ -416,7 +437,11 @@ def execute_write(token: str) -> dict[str, Any]:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "SVN 操作失败")
     with SCAN_LOCK:
         SCAN_CACHE.clear()
-    return {"output": result.stdout.strip() or "操作完成"}
+    response = {"output": result.stdout.strip() or "操作完成"}
+    if plan["args"][0] == "update":
+        statuses = read_status(plan["root"], verbose=False)
+        response["conflicts"] = [path for path, meta in statuses.items() if meta["status"] == "conflicted"]
+    return response
 
 
 def read_info(cwd: str) -> dict[str, str]:
@@ -450,6 +475,68 @@ def read_status(cwd: str, verbose: bool = True) -> dict[str, dict[str, str]]:
             "changelist": lists.get(path, ""),
         }
     return statuses
+
+
+def remote_status(path: str) -> dict[str, Any]:
+    """Compare the repository with the working copy without changing local files."""
+    root = working_copy_root(path)
+    if not root:
+        raise RuntimeError("目录不在 SVN 工作副本内。")
+    xml = ET.fromstring(run_svn(["--non-interactive", "status", "--xml", "--show-updates",
+                                  "--ignore-externals"], root, timeout=120))
+    against = [node.get("revision", "") for node in xml.findall(".//against")]
+    changes = []
+    for entry in xml.findall(".//entry"):
+        key = (entry.get("path") or "").replace("\\", "/")
+        repos = entry.find("repos-status")
+        wc = entry.find("wc-status")
+        if not key or Path(key).is_absolute() or ".." in Path(key).parts or repos is None:
+            continue
+        item, props = repos.get("item", "none"), repos.get("props", "none")
+        # SVN also marks the root modified when children are added or removed.
+        if key == "." and props != "modified":
+            continue
+        if item not in {"added", "deleted", "modified", "replaced", "conflicted"}:
+            if props != "modified":
+                continue
+            item = "modified"
+        local = wc.get("item", "none") if wc is not None else "none"
+        local_props = wc.get("props", "none") if wc is not None else "none"
+        changes.append({"path": key, "status": item, "properties": props == "modified",
+                        "localStatus": local, "localChanged": local not in {"normal", "none"}
+                        or local_props in {"modified", "conflicted"},
+                        "baseRevision": wc.get("revision", "") if wc is not None else ""})
+    changes.sort(key=lambda row: row["path"])
+    return {"root": root, "revision": against[0] if against else "", "changes": changes}
+
+
+
+def remote_log(path: str) -> dict[str, Any]:
+    root = working_copy_root(path)
+    if not root:
+        raise RuntimeError("目录不在 SVN 工作副本内。")
+    url = read_info(root)["url"]
+    if not url:
+        raise RuntimeError("无法读取仓库地址。")
+    info = ET.fromstring(run_svn(["info", "--xml"], root))
+    relative_url = info.findtext("./entry/relative-url") or "^/"
+    prefix = unquote(relative_url[1:]).rstrip("/") or "/"
+    xml = ET.fromstring(run_svn(["--non-interactive", "log", "--xml", "--verbose", "-l", "20",
+                                  "-r", "HEAD:1", "--", url + "@HEAD"], root, timeout=120))
+    entries = []
+    for node in xml.findall("logentry"):
+        paths = []
+        for change in node.findall("./paths/path"):
+            path = change.text or ""
+            if prefix != "/" and path != prefix and not path.startswith(prefix + "/"):
+                continue
+            relative = path.lstrip("/") if prefix == "/" else path[len(prefix):].lstrip("/")
+            paths.append({"path": relative or ".", "action": change.get("action", "")})
+        entries.append({"revision": node.get("revision", ""), "author": node.findtext("author") or "",
+                        "date": node.findtext("date") or "", "message": node.findtext("msg") or "",
+                        "paths": paths[:200], "pathCount": len(paths)})
+    return {"root": root, "entries": entries}
+
 
 
 def aggregate_status(children: list[dict[str, Any]]) -> str:
@@ -898,7 +985,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string"}, "include_normal": {"type": "boolean"},
          "untracked": {"type": "boolean"}, "expand_untracked": {"type": "boolean"},
-         "list_filter": {"type": "string"}, "fresh": {"type": "boolean"}}, "additionalProperties": False},
+         "list_filter": {"type": "string"}, "fresh": {"type": "boolean"}, "remote": {"type": "boolean"}, "remote_log": {"type": "boolean"}}, "additionalProperties": False},
      "_meta": {"ui": {"visibility": ["app"]}}},
     *[{"name": name, "description": "Manage SVN scan",
        "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}},
@@ -945,7 +1032,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "operation": {"type": "string", "enum": ["commit", "changelist", "remove_changelist", "add", "update", "resolve"]},
+                "operation": {"type": "string", "enum": ["commit", "changelist", "remove_changelist", "add", "update", "resolve", "delete_missing", "revert"]},
                 "files": {"type": "array", "items": {"type": "string"}},
                 "choice": {"type": "string", "enum": ["working", "mine-full", "theirs-full"]},
                 "name": {"type": "string"},

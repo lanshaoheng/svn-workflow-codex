@@ -31,28 +31,70 @@ def peg(path):
     return path + "@"
 
 
+def fingerprints(root, paths):
+    """Read SVN metadata and properties in batches, then hash local contents."""
+    keys = [target(root, path, True)[0] for path in paths]
+    result = {}
+    for start in range(0, len(keys), 100):
+        batch = keys[start:start + 100]
+        entries, properties = {}, {}
+        targets = [peg(key) for key in batch]
+        info = ET.fromstring(run(root, ["info", "--xml", "--depth", "empty", "--", *targets]))
+        def key_for(value):
+            path = Path(value)
+            if path.is_absolute():
+                path = path.relative_to(Path(root).resolve())
+            return path.as_posix()
+        for entry in info.findall("entry"):
+            entries[key_for(entry.get("path", ""))] = entry
+        # Scheduled deletions have no working properties to read.
+        prop_targets = [peg(key) for key in batch if key in entries and
+                        entries[key].findtext("wc-info/schedule") != "delete"]
+        if prop_targets:
+            props = ET.fromstring(run(root, ["proplist", "--xml", "--verbose", "--depth", "empty", "--", *prop_targets]))
+            for node in props.findall("target"):
+                properties[key_for(node.get("path", ""))] = sorted(
+                    (prop.get("name", ""), prop.get("encoding", ""), prop.text or "")
+                    for prop in node.findall("property"))
+        for key in batch:
+            entry = entries.get(key)
+            if entry is None:
+                raise ValueError("无法读取文件信息：" + key)
+            digest = hashlib.sha256()
+            import json
+            metadata = [entry.get("revision"), entry.get("kind"), entry.findtext("url"),
+                        entry.findtext("repository/uuid"), entry.findtext("wc-info/schedule"),
+                        properties.get(key, [])]
+            digest.update(json.dumps(metadata, ensure_ascii=False).encode())
+            _, file = target(root, key, True)
+            if file.is_symlink():
+                digest.update(b"link:" + os.fsencode(os.readlink(file)))
+            elif file.is_file():
+                digest.update(b"file:")
+                with file.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+            else:
+                digest.update(b"directory" if file.is_dir() else b"missing")
+            result[key] = digest.hexdigest()
+    return result
+
+
 def fingerprint(root, path):
-    key, file = target(root, path, True)
-    digest = hashlib.sha256()
-    info = ET.fromstring(run(root, ["info", "--xml", "--", peg(key)]))
-    entry = info.find("entry")
-    if entry is None:
-        raise ValueError("无法读取文件信息")
-    for field in ("revision", "kind"):
-        digest.update((entry.get(field) or "").encode())
-    for field in ("url", "repository/uuid", "wc-info/schedule"):
-        digest.update((entry.findtext(field) or "").encode())
-    if file.is_symlink():
-        digest.update(os.readlink(file).encode())
-    elif file.is_file():
-        with file.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-    elif not file.exists():
-        digest.update(b"missing")
-    if entry.findtext("wc-info/schedule") != "delete":
-        digest.update(run(root, ["proplist", "--xml", "--verbose", "--", peg(key)]).encode())
-    return digest.hexdigest()
+    key = target(root, path, True)[0]
+    return fingerprints(root, [key])[key]
+
+
+def file_kinds(root, paths):
+    result = {}
+    for start in range(0, len(paths), 100):
+        xml = run(root, ["info", "--xml", "--depth", "empty", "--", *[peg(p) for p in paths[start:start + 100]]])
+        for entry in ET.fromstring(xml).findall("entry"):
+            key = Path(entry.get("path", ""))
+            if key.is_absolute():
+                key = key.relative_to(Path(root).resolve())
+            result[key.as_posix()] = entry.get("kind")
+    return result
 
 
 def history(root, path, limit=50):
