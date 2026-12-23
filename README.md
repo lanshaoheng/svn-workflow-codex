@@ -2,7 +2,7 @@
 
 在 Codex 桌面端查看 SVN 工作副本、比较文件差异并管理变更列表的插件。
 
-## SVN Workflow 1.0.1
+## SVN Workflow 1.0.2
 
 面向 macOS 的日常 SVN 工作面板。Windows 和 Linux 可使用面板内差异视图，独立差异窗口需要 macOS。
 
@@ -78,6 +78,10 @@ swiftc .agents/plugins/svn-codex-plugin/ui/diff_window.swift -framework AppKit -
 ```bash
 python3 -m unittest discover -s .agents/plugins/svn-codex-plugin/tests -v
 ```
+
+## 1.0.2 更新记录
+
+- 未版本化文件和目录名称显示紫色，适配浅色和深色主题。
 
 ## 1.0.1 更新记录
 

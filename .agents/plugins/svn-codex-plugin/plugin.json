@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "svn-workflow",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "SVN workflow plugin for Codex desktop: sidebar file tree app, changelists, commit and update with explicit confirmation.",
   "author": {
     "name": "Local"

@@ -23,7 +23,7 @@ from syntax_highlight import highlight_lines
 import advanced
 
 SERVER_NAME = "svn-workflow"
-SERVER_VERSION = "1.0.1"
+SERVER_VERSION = "1.0.2"
 PENDING_PLANS: dict[str, dict[str, Any]] = {}
 UI_URI = "ui://svn/tree.html"
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent

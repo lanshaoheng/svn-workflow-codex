@@ -150,6 +150,7 @@
   .file-row .name { flex: 0 1 auto; max-width: 45%; font-weight: 600; }
   .file-row .name.modified, .file-row .name.replaced { color: #2563eb; }
   .file-row .name.added { color: #15803d; }
+  .name.unversioned { color: #7c3aed; }
   .file-row .name.deleted, .file-row .name.missing { color: #b91c1c; }
   .file-path { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
   .file-row .caret-spacer, .file-row .icon { display: none; }
@@ -158,6 +159,10 @@
     .file-row .name.added { color: #4ade80; }
     .file-row .name.deleted, .file-row .name.missing { color: #f87171; }
   }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .name.unversioned { color: #c4b5fd; }
+  }
+  :root[data-theme="dark"] .name.unversioned { color: #c4b5fd; }
   .row.dir .name { font-weight: 500; }
   .badge { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 5px; font-size: 10px; font-weight: 700; line-height: 1; flex: none; margin-left: auto; }
   .badge.modified { color: var(--modified); background: color-mix(in srgb, var(--modified) 14%, transparent); }
@@ -806,7 +811,7 @@
 
     const name = document.createElement("span");
     name.className = "name";
-    if (node.type === "file") name.classList.add(node.status);
+    if (node.type === "file" || node.status === "unversioned") name.classList.add(node.status);
     name.textContent = node.name;
     name.title = node.path;
     row.appendChild(name);
