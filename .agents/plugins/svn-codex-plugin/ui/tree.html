@@ -83,6 +83,18 @@
   .toolbar { display: flex; align-items: center; gap: 6px; flex: none; }
   .list-filter { display: flex; align-items: center; gap: 8px; color: var(--muted); flex: none; }
   .list-filter select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; min-width: 0; max-width: 75%; }
+  .list-picker { position: relative; min-width: 0; }
+  .list-trigger { display:flex; align-items:center; gap:10px; max-width:min(260px,60vw); }
+  .list-trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .list-popover { position:fixed; z-index:1100; padding:5px; background:var(--panel-2);
+    color:var(--text); border:1px solid var(--border); border-radius:10px;
+    box-shadow:0 8px 24px #0002, 0 2px 6px #0001; overflow:auto; max-height:min(340px,65vh); }
+  .list-popover button { display:flex; align-items:center; gap:8px; width:100%; text-align:left;
+    padding:7px 9px; border:0; background:transparent; color:inherit; font:inherit; border-radius:6px; cursor:pointer; }
+  .list-popover button:hover,.list-popover button:focus-visible { background:var(--hover); outline:none; }
+  .list-popover button[aria-selected="true"] { background:var(--accent-soft); color:var(--accent); }
+  .list-popover .option-name { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .list-popover .option-count { color:var(--muted); font-size:11px; }
   .writebar { display: flex; flex-wrap: wrap; gap: 6px; flex: none; }
   dialog { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 12px; width: min(460px, 94vw); padding: 16px; }
   dialog::backdrop { background: #0006; }
@@ -199,13 +211,17 @@
     <button id="changed-btn" class="btn" type="button" title="只显示有改动的文件">仅改动</button>
     <button id="collapse-btn" class="btn hidden" type="button">折叠</button>
   </div>
-  <label id="list-filter-wrap" class="list-filter">
+  <div id="list-filter-wrap" class="list-filter">
     变更列表
-    <select id="list-filter" aria-label="按变更列表筛选">
+    <div class="list-picker">
+    <select id="list-filter" class="hidden" aria-label="按变更列表筛选">
       <option value="">全部列表</option>
       <option value="unassigned">未加入列表</option>
     </select>
-  </label>
+    <button type="button" id="list-trigger" class="btn list-trigger" aria-haspopup="listbox" aria-expanded="false"><span>全部列表</span><b aria-hidden="true">⌄</b></button>
+    </div>
+  </div>
+  <div id="list-popover" class="list-popover hidden" role="listbox" aria-label="变更列表"></div>
   <div class="writebar">
     <button class="btn" data-operation="changelist" disabled>创建 / 加入变更列表</button>
     <button class="btn" data-operation="remove_changelist" disabled>移出列表</button>
@@ -570,7 +586,74 @@
       select.value = "";
     }
     els.listFilterWrap.classList.toggle("hidden", state.untrackedMode);
+    updateListTrigger();
   }
+
+  const listTrigger = document.getElementById("list-trigger");
+  const listPopover = document.getElementById("list-popover");
+  function updateListTrigger() {
+    listTrigger.querySelector("span").textContent = els.listFilter.selectedOptions[0]?.textContent || "全部列表";
+    listTrigger.title = listTrigger.querySelector("span").textContent;
+  }
+  function closeListPopover(restore) {
+    listPopover.classList.add("hidden");
+    listTrigger.setAttribute("aria-expanded", "false");
+    if (restore) listTrigger.focus();
+  }
+  function openListPopover() {
+    if (state.loading) return;
+    listPopover.replaceChildren();
+    Array.from(els.listFilter.options).forEach(function (option) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", String(option.selected));
+      const mark = document.createElement("span");
+      mark.textContent = option.selected ? "✓" : "";
+      mark.style.width = "14px";
+      const name = document.createElement("span");
+      name.className = "option-name";
+      name.textContent = option.textContent;
+      button.append(mark, name);
+      button.addEventListener("click", function () {
+        closeListPopover(true);
+        if (els.listFilter.value !== option.value) {
+          els.listFilter.value = option.value;
+          updateListTrigger();
+          els.listFilter.dispatchEvent(new Event("change"));
+        }
+      });
+      listPopover.appendChild(button);
+    });
+    listPopover.classList.remove("hidden");
+    listTrigger.setAttribute("aria-expanded", "true");
+    const anchor = listTrigger.getBoundingClientRect();
+    const width = Math.min(Math.max(anchor.width, 190), window.innerWidth - 12);
+    listPopover.style.width = width + "px";
+    const height = listPopover.getBoundingClientRect().height;
+    listPopover.style.left = Math.max(6, Math.min(anchor.left, window.innerWidth - width - 6)) + "px";
+    listPopover.style.top = Math.max(6, anchor.bottom + height + 6 <= window.innerHeight
+      ? anchor.bottom + 4 : anchor.top - height - 4) + "px";
+    (listPopover.querySelector('[aria-selected="true"]') || listPopover.querySelector("button"))?.focus();
+  }
+  listTrigger.addEventListener("click", function () {
+    if (listPopover.classList.contains("hidden")) openListPopover();
+    else closeListPopover(true);
+  });
+  document.addEventListener("pointerdown", function (event) {
+    if (!listPopover.contains(event.target) && !listTrigger.contains(event.target)) closeListPopover(false);
+  });
+  listPopover.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") { event.preventDefault(); closeListPopover(true); }
+    if (event.key === "Tab") closeListPopover(false);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const buttons = Array.from(listPopover.querySelectorAll("button"));
+      const index = buttons.indexOf(document.activeElement);
+      buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+    }
+  });
+  window.addEventListener("resize", function () { closeListPopover(false); });
 
   function makeRow(node, depth) {
     const row = document.createElement("div");

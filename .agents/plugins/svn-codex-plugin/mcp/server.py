@@ -21,7 +21,7 @@ from urllib.parse import unquote, urlsplit
 from syntax_highlight import highlight_lines
 
 SERVER_NAME = "svn-workflow"
-SERVER_VERSION = "0.17.0"
+SERVER_VERSION = "0.18.0"
 PENDING_PLANS: dict[str, dict[str, Any]] = {}
 UI_URI = "ui://svn/tree.html"
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
